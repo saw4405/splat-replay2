@@ -153,6 +153,11 @@ tasks:
       - cmd: echo "Application packaging is supported on Windows and Apple Silicon macOS." >&2 && exit 1
         platforms: [linux]
 
+  build:android:
+    desc: ローカルのAndroid SDKとJDKでAPKをビルドする
+    cmds:
+      - '"{{.VENV_PYTHON}}" scripts/build-android.py {{.CLI_ARGS}}'
+
   build:windows:
     desc: Build complete Windows application (frontend + backend + package)
     platforms: [windows]

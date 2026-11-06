@@ -25,6 +25,8 @@ import android.webkit.WebViewClient;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
+import android.util.Log;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -48,7 +50,10 @@ public final class MainActivity extends Activity {
     private static final int MUTED = Color.rgb(181, 187, 196);
     private String base = "";
     private boolean active;
-    private boolean disconnected = true;
+    private ConnectionState connectionState = new ConnectionState();
+    private boolean checkInFlight;
+    private int pageGeneration;
+    private Runnable pageTimeout;
     private int generation;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -89,17 +94,6 @@ public final class MainActivity extends Activity {
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setSupportMultipleWindows(true);
-        web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                String url = request.getUrl().toString();
-                if (LanAddress.sameOrigin(base, url)) return false;
-                openExternal(url);
-                return true;
-            }
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) connectionFailed();
-            }
-        });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onCreateWindow(WebView view, boolean dialog, boolean gesture, Message message) {
                 if (!gesture) return false;
@@ -198,7 +192,7 @@ public final class MainActivity extends Activity {
 
     private void retryConnection() {
         generation++;
-        disconnected = true;
+        resetPage();
         showConnectionStatus("接続確認中", 0xffe5b85c);
         handler.removeCallbacks(check);
         checkConnection();
@@ -268,7 +262,7 @@ public final class MainActivity extends Activity {
                 base = LanAddress.normalize(input.getText().toString());
                 generation++;
                 getPreferences(MODE_PRIVATE).edit().putString("server", base).apply();
-                disconnected = true;
+                resetPage();
                 updateConnectionGuide();
                 dialog.dismiss();
                 handler.removeCallbacks(check);
@@ -286,16 +280,110 @@ public final class MainActivity extends Activity {
     }
 
     private void connectionFailed() {
-        disconnected = true;
         web.setVisibility(View.GONE);
         showConnectionStatus("未接続", MUTED);
         updateConnectionGuide();
         connectionGuide.setVisibility(View.VISIBLE);
     }
 
+    private void resetPage() {
+        pageGeneration++;
+        cancelPageTimeout();
+        web.stopLoading();
+        connectionState = new ConnectionState();
+        connectionFailed();
+    }
+
+    private void cancelPageTimeout() {
+        if (pageTimeout != null) handler.removeCallbacks(pageTimeout);
+        pageTimeout = null;
+    }
+
+    private void renderConnection() {
+        if (connectionState.isUnavailable()) {
+            if (connectionState.isLoading()) {
+                pageGeneration++;
+                cancelPageTimeout();
+                web.stopLoading();
+                connectionState.pageFailed();
+            }
+            connectionFailed();
+        } else if (connectionState.isReady()) {
+            web.setVisibility(View.VISIBLE);
+            connectionGuide.setVisibility(View.GONE);
+            showConnectionStatus(connectionState.isChecking() ? "接続確認中" : "接続済",
+                    connectionState.isChecking() ? 0xffe5b85c : 0xff76d6a0);
+        } else {
+            showConnectionStatus("接続確認中", 0xffe5b85c);
+        }
+    }
+
+    private void loadPage(String address) {
+        final int attempt = ++pageGeneration;
+        cancelPageTimeout();
+        web.stopLoading();
+        web.setWebViewClient(new WebViewClient() {
+            private boolean current(WebResourceRequest request) {
+                return attempt == pageGeneration && request.isForMainFrame()
+                        && LanAddress.sameOrigin(address, request.getUrl().toString());
+            }
+            private void failed(String reason) {
+                if (attempt != pageGeneration) return;
+                // URLのクエリや認証情報はログへ出さない。
+                Log.w("SplatReplayConnection", "画面読み込み失敗: " + reason);
+                pageGeneration++;
+                cancelPageTimeout();
+                web.stopLoading();
+                connectionState.pageFailed();
+                connectionFailed();
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (LanAddress.sameOrigin(base, url)) return false;
+                openExternal(url);
+                return true;
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (current(request)) failed("WebView " + error.getErrorCode());
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (current(request)) failed("HTTP " + response.getStatusCode());
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (attempt != pageGeneration || !LanAddress.sameOrigin(address, url)) return;
+                view.postVisualStateCallback(attempt, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) {
+                        if (attempt != pageGeneration) return;
+                        cancelPageTimeout();
+                        connectionState.pageReady();
+                        renderConnection();
+                    }
+                });
+            }
+        });
+        // 描画完了まで旧ページを隠し、レイアウトへの参加は維持する。
+        web.setVisibility(View.INVISIBLE);
+        connectionGuide.setVisibility(View.GONE);
+        showConnectionStatus("接続確認中", 0xffe5b85c);
+        pageTimeout = () -> {
+            if (attempt != pageGeneration || !connectionState.isLoading()) return;
+            pageGeneration++;
+            web.stopLoading();
+            connectionState.pageFailed();
+            connectionFailed();
+            Log.w("SplatReplayConnection", "画面読み込みが30秒以内に完了しませんでした");
+        };
+        handler.postDelayed(pageTimeout, 30000);
+        web.loadUrl(address);
+    }
+
     private void checkConnection() {
-        if (!active || base.isEmpty()) return;
-        if (disconnected) showConnectionStatus("接続確認中", 0xffe5b85c);
+        if (!active || base.isEmpty() || checkInFlight) return;
+        handler.removeCallbacks(check);
+        if (!connectionState.isReady() || connectionState.isUnavailable()) {
+            showConnectionStatus("接続確認中", 0xffe5b85c);
+        }
+        checkInFlight = true;
         String current = base;
         int currentGeneration = generation;
         network.execute(() -> {
@@ -305,20 +393,21 @@ public final class MainActivity extends Activity {
                 connection = (HttpURLConnection) new URL(current + "api/health").openConnection();
                 connection.setConnectTimeout(2000);
                 connection.setReadTimeout(2000);
+                connection.setUseCaches(false);
                 connection.setInstanceFollowRedirects(false);
                 ok = connection.getResponseCode() == 200;
             } catch (Exception ignored) { /* 接続不能の理由は断定しない。 */ }
             finally { if (connection != null) connection.disconnect(); }
             final boolean reachable = ok;
             handler.post(() -> {
-                if (!active || currentGeneration != generation) return;
-                if (reachable) {
-                    if (disconnected) web.loadUrl(current);
-                    disconnected = false;
-                    web.setVisibility(View.VISIBLE);
-                    showConnectionStatus("接続済", 0xff76d6a0);
-                    connectionGuide.setVisibility(View.GONE);
-                } else connectionFailed();
+                checkInFlight = false;
+                if (!active) return;
+                if (currentGeneration != generation) {
+                    checkConnection();
+                    return;
+                }
+                if (connectionState.checked(reachable)) loadPage(current);
+                renderConnection();
                 handler.removeCallbacks(check);
                 handler.postDelayed(check, 5000);
             });
@@ -327,7 +416,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() { super.onResume(); active = true; checkConnection(); }
     @Override protected void onPause() { active = false; generation++; handler.removeCallbacks(check); super.onPause(); }
-    @Override protected void onDestroy() { network.shutdownNow(); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { active = false; generation++; pageGeneration++; cancelPageTimeout(); handler.removeCallbacks(check); network.shutdownNow(); web.destroy(); super.onDestroy(); }
     @SuppressWarnings("deprecation") // Android 8-12 の戻る操作にも対応する。
     @Override public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
 }

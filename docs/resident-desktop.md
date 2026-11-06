@@ -58,15 +58,102 @@ CLI の `--desktop-command` は `show / update / cancel / quit / resume / status
 アプリ識別子とJavaパッケージ名は `app.splatreplay.android` です。
 ソースは `android/src/app/splatreplay/android` に配置します。
 
-Android SDK Platform 35・Build Tools 35.0.0 と JDK 17 を用意し、パスを指定します。
-Gradle や追加の Android ライブラリは使用しません。
+Spectreへの接続なしで、macOS・Windows・Linuxから同じPythonスクリプトでAPKを作れます。
+Python 3.10以上、Android SDK Platform 35・Build Tools 35.0.0、JDK 17を用意します。
+Gradleや追加のAndroidライブラリは使用しません。
+
+```sh
+# macOS: このリポジトリのPython環境を使う
+backend/.venv/bin/python scripts/build-android.py
+
+# taskがインストール済みの場合
+task build:android
+```
+
+SDKは`--sdk-root`、`ANDROID_HOME`、`ANDROID_SDK_ROOT`、`.task/android/sdk`、
+各OSの標準的なSDK配置先の順で解決します。
+JDKは`--java-home`、`JAVA_HOME`、`.task/android/jdk17/Contents/Home`（macOS）、
+`.task/android/jdk17`の順です。明示したパスが不正な場合はそこで停止します。
+シェル設定やシステムのJava設定を書き換える必要はありません。
+
+```sh
+backend/.venv/bin/python scripts/build-android.py \
+  --sdk-root /path/to/sdk --java-home /path/to/jdk-17
+```
+
+Windowsの既存コマンドも共通実装へ委譲します。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-android.ps1 -SdkRoot "C:\path\to\sdk" -JavaHome "C:\path\to\jdk-17"
 ```
 
-出力は `dist/android/SplatReplay.apk` です。ローカル導入用 debug 署名で、鍵は `.task/android/debug.keystore` に保持します。
-同じアプリの更新には同じ鍵を使います。生成物・鍵はコミットしません。
+出力は`dist/android/SplatReplay.apk`です。現在の配布物と同じversionCode 7 / versionName 1.6を既定値とし、
+変更時は`--version-code`と`--version-name`を指定します。
+ビルドにはJavaのURL境界テストと接続状態テスト、DEX化、zipalign、署名検証を含みます。
+中間生成物は`.tmp`内で作成し、成功・失敗のどちらでも自動削除します。
+
+ローカル導入用debug署名の鍵は`--keystore`、既存の`.task/android/debug.keystore`、
+既存の`~/.android/debug.keystore`の順で選びます。鍵がなく既存APKを更新しない初回ビルドだけ、
+`.task/android/debug.keystore`を生成します。既存の鍵は上書きしません。
+既存の出力APKがあれば署名証明書を比較し、異なる場合は出力APKを置き換えずに失敗します。
+別名の配布APKから移行する場合は、そのAPKを`--reference-apk`で指定してください。
+Spectreで作ったAPKの更新にも同じ鍵が必要です。SDK/JDKをMacへ用意したことだけでは、署名の互換性は保証しません。
+生成物・鍵はコミットしません。
+
+```sh
+backend/.venv/bin/python scripts/build-android.py \
+  --reference-apk dist/android/SplatReplay-1.6.apk
+```
+
+SDKの取得には[Android SDK利用規約](https://developer.android.com/studio#terms-and-conditions)への同意が必要です。
+このビルドコマンドはSDKのダウンロードや利用規約への自動同意を行いません。
+
+### Macの初回セットアップ
+
+1. [Temurinの公式配布](https://adoptium.net/temurin/releases/?version=17)からMacのCPUに合うJDK 17を取得し、
+   公開チェックサムを照合して展開します。たとえば`.task/android/jdk17/Contents/Home/bin/java`となる配置にすれば、
+   `JAVA_HOME`の恒久設定は不要です。既存のJDKを使う場合は`--java-home`で指定できます。
+2. [Androidの公式SDKツール](https://developer.android.com/studio#command-tools)で必要な規約を確認して同意し、
+   SDK Platform 35とBuild Toolsを取得します。SDKルートを`.task/android/sdk`にすると自動検出します。
+   `platforms/android-35/android.jar`と`build-tools/35.0.0`がその直下にある配置が基準です。
+   別のBuild Toolsを使う場合は`--build-tools-version`で明示してください。
+3. 既存のAndroidアプリを更新する場合は、従来使っていた署名鍵を`.task/android/debug.keystore`へ用意するか、
+   `--keystore`で指定します。鍵の保管場所をMacへ移した後の通常ビルドにSpectreは不要です。
+   Macの既存debug鍵と従来の署名鍵が同じとは限りません。
+4. 上のコマンドでビルドします。既存の別名APKを`--reference-apk`へ指定し、署名が一致してから
+   新しいAPKを保存することを推奨します。
+
+SDK/JDKは`.task`内のローカル環境として保持し、ビルド中間ファイルの`.tmp/android-build-*`とは区別します。
+ツールチェーン・鍵・APKはGitの対象外です。WindowsのPowerShell入口とLinuxの実機ビルドは、Macの成功だけでは保証しません。
+
+### 2026-11-04のMacローカルビルド確認
+
+Apple SiliconのMacに、Temurin JDK 17.0.21、SDK Platform 35、Build Tools 35.0.0を
+`.task/android`内へ配置しました。SDKは公式チェックサム、JDKは公式SHA-256との一致を確認しています。
+Build Toolsの`aapt2`と`zipalign`はarm64を含む実行形式で、このMac上で起動を確認しました。
+シェル設定やシステムのJava設定は変更していません。
+
+SDK規約への同意と署名鍵移行はユーザー承認後に実施しました。既存の署名鍵を一度だけMacへ取り込み、
+公開証明書が既存1.6 APKと一致することを確認しています。Mac側の鍵は`.task/android/debug.keystore`へ
+所有者だけが読み書きできる権限で保持し、元の鍵も残しています。以後のビルドはSpectreへの接続を必要としません。
+
+```sh
+backend/.venv/bin/python scripts/build-android.py \
+  --reference-apk dist/android/SplatReplay-1.6.apk
+```
+
+上のコマンドで`dist/android/SplatReplay.apk`を生成しました。
+versionCode 7 / versionName 1.6、min SDK 26 / target SDK 35、DEXの収録、zipalign、v2/v3署名、
+旧APKとの署名証明書一致を実物で確認しています。生成後の通常ビルドは引数なしで実行でき、
+既存の`dist/android/SplatReplay.apk`が署名照合先になります。
+
+- 参照した方針: `docs/test_strategy.md`。
+- 変更分類・保証対象: `logic / static / integration`。環境解決、署名不一致・失敗時の既存APK保持、
+  中間ファイル削除、全Javaテストの実行、Macでの実コンパイル・署名を確認しました。
+- 新規テスト判断・実行入口: ビルド処理の回帰テスト4件を追加し、`scripts/run-backend-pytest.py`から実行して成功。
+  実ビルド内の`LanAddressTest`と`ConnectionStateTest`、Ruff、tyも成功しました。
+- 省略・未確認: アプリの表示や通信処理は変更していないためWeb UI・backendの広い回帰は省略。
+  Windows/Linuxでの実行、Android端末へのインストールと実画面の確認は未実施です。
 対応下限は Android 8（API 26）、target SDK は 35 です。
 
 ## 検証の範囲
