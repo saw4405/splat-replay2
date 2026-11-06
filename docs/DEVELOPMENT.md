@@ -352,6 +352,7 @@ task build:macos
 
 - `backend/build/` は中間生成物です。実行対象ではありません。
 - `task build` / `task build:macos` は固定出力先の `.app` と DMG を更新し、時刻別のアプリを追加しません。更新先のアプリが起動中なら、ビルドを開始せず中止します（アプリを終了して再実行してください）。ビルド失敗時の旧成果物保持は保証しません。`/Applications` にコピーしたアプリはこのコマンドの更新対象外です。
+- ローカル配備も通常の `task build:macos` で同じ `dist/SplatReplay.app` を更新し、`task run` で起動します。通常配備のために旧版の `.app` やZIPバックアップを追加保存しません。作業用のコピーや一時生成物は、不要になった時点で削除し、容量を使い続けないようにします。展開した `.app` をバックアップ先や候補先に残すと、macOSが別のアプリとして一覧へ登録する場合があります。
 - 比較検証で旧成果物を保持する場合だけ、`task build:macos:candidate` を明示します。候補は `dist/macos-candidates/<UTC時刻>/`、中間生成物は `backend/build/macos-candidates/<UTC時刻>/` に作成し、同名の出力先が既に存在すれば停止します。既存の候補は自動削除しません。
 - `task clean:macos` は明示実行用で、既定の `dist`、`backend/build`、`frontend/dist` を削除します。既存 `.app` からの DMG 再生成は `task build:macos:dmg`、既存 DMG の検証は `task verify:macos:dmg` です。
 - 固定証明書は SHA-256 `2b617e1206573418df294b7cb8f256f0aa0ee5ed556df9be32064774de8d20b5` の `Splat Replay Local Code Signing` です。ビルド前に login Keychain の証明書と対応する秘密鍵を照合し、有効期間と Code Signing 用途を確認します。PyInstaller の中間 `.app` は ad hoc のまま生成し、最終 `.app` 外側だけを同じ証明書で署名します。ビルドは証明書を生成・更新せず、Keychain の信頼設定や ACL も変更しません。初回に `codesign` が秘密鍵を使う時、macOS がアクセス確認を表示する場合があります。表示された実行元と対象鍵を確認し、本人が許可を判断してください。
