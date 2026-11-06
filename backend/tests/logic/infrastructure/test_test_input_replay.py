@@ -283,6 +283,7 @@ async def test_adaptive_video_recorder_switches_replay_input_without_obs(
     )
 
     await recorder.setup()
+    assert not await recorder.reselect_video_input("Capture")
     await recorder.start()
     first_output = await recorder.stop()
     _write_replay_input(

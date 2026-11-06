@@ -8,6 +8,7 @@ from typing import Awaitable, Callable, cast
 
 import numpy as np
 import pytest
+from unittest.mock import AsyncMock, Mock
 
 from splat_replay.application.interfaces import (
     AudioInputHealthCheckResult,
@@ -51,6 +52,62 @@ from splat_replay.domain.models import (
     XP,
 )
 from splat_replay.domain.services import RecordState
+from splat_replay.application.services.recording.recording_video_health import (
+    RecordingVideoHealthService,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state,matching,power,eligible",
+    [
+        (RecordState.STOPPED, False, SwitchPowerState.ARMED, True),
+        (RecordState.RECORDING, False, SwitchPowerState.ARMED, False),
+        (RecordState.PAUSED, False, SwitchPowerState.ARMED, False),
+        (RecordState.STOPPED, True, SwitchPowerState.ARMED, False),
+        (
+            RecordState.STOPPED,
+            False,
+            SwitchPowerState.WAITING_FOR_POWER_ON,
+            False,
+        ),
+    ],
+)
+async def test_video_repair_is_only_eligible_in_armed_standby(
+    state: RecordState,
+    matching: bool,
+    power: SwitchPowerState,
+    eligible: bool,
+) -> None:
+    context = RecordingContext()
+    if matching:
+        context = replace(
+            context,
+            metadata=replace(context.metadata, started_at=datetime.now()),
+        )
+    session = _SessionSpy(events=[])
+    session.state = state
+    health = Mock(spec=RecordingVideoHealthService)
+    health.observe = AsyncMock(return_value=True)
+    phases = _PhaseHandlersSpy(drained_context=context, events=[])
+    use_case = AutoRecordingUseCase(
+        session_service=cast(RecordingSessionService, session),
+        frame_processor=cast(FrameProcessingService, object()),
+        phase_handlers=cast(PhaseHandlerRegistry, phases),
+        context=context,
+        capture=cast(CapturePort, object()),
+        capture_producer=cast(FrameCaptureProducer, object()),
+        publisher_worker=cast(PublisherWorker, object()),
+        logger=cast(LoggerPort, _LoggerStub()),
+        video_health=health,
+    )
+    use_case._power_monitor = SwitchPowerMonitor(state=power)
+    frame = cast(Frame, np.ones((8, 8, 3), dtype=np.uint8))
+    await use_case._process_armed_frame(frame)
+    assert health.observe.await_args is not None
+    assert health.observe.await_args.kwargs["eligible"]() is eligible
+    # 再選択した境界の古いフレームを、試合開始などの通常解析へ流さない。
+    assert phases.handled_frames == []
 
 
 class _LoggerStub:

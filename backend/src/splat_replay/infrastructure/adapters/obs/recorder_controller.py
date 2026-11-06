@@ -662,6 +662,179 @@ class OBSRecorderController(VideoRecorderPort):
             )
         return cast(Mapping[str, object], input_settings)
 
+    @_guard_obs_operation
+    async def reselect_video_input(
+        self,
+        device_name: str,
+        *,
+        can_recover: Callable[[], bool] = lambda: True,
+    ) -> bool:
+        """出力停止中だけ、一意なmacOS映像デバイスを解除して元に戻す。"""
+        if not can_recover():
+            return False
+        await self._connect_if_running()
+        if not device_name.strip():
+            return False
+        # アプリ外から始めた出力も含め、不明な状態では変更しない。
+        if not await self._video_recovery_outputs_inactive():
+            return False
+        response = await self._ws_client.request(
+            "GetCurrentProgramScene", idempotent=True
+        )
+        scene_name = (response.res_data or {}).get("currentProgramSceneName")
+        if not isinstance(scene_name, str):
+            return False
+        response = await self._ws_client.request(
+            "GetSceneItemList",
+            idempotent=True,
+            request_data={"sceneName": scene_name},
+        )
+        items = (response.res_data or {}).get("sceneItems")
+        if not isinstance(items, list):
+            return False
+        # 入れ子シーンやグループの寄与は未解決なので推測して操作しない。
+        if any(
+            not isinstance(item, dict)
+            or item.get("isGroup") is True
+            or item.get("sourceType") == "OBS_SOURCE_TYPE_SCENE"
+            for item in items
+        ):
+            return False
+        visible_names = {
+            item.get("sourceName")
+            for item in items
+            if isinstance(item, dict)
+            and item.get("sceneItemEnabled") is True
+            and isinstance(item.get("sourceName"), str)
+        }
+        candidates: list[tuple[str, str]] = []
+        for source in await self._list_inputs():
+            if (
+                source.kind != "macos-avcapture"
+                or source.name not in visible_names
+            ):
+                continue
+            settings = await self._get_input_settings(source.name)
+            device = settings.get("device")
+            if not isinstance(device, str) or not device:
+                continue
+            response = await self._ws_client.request(
+                "GetInputPropertiesListPropertyItems",
+                idempotent=True,
+                request_data={
+                    "inputName": source.name,
+                    "propertyName": "device",
+                },
+            )
+            properties = (response.res_data or {}).get("propertyItems")
+            if not isinstance(properties, list):
+                return False
+            matches = [
+                item
+                for item in properties
+                if isinstance(item, dict)
+                and item.get("itemEnabled") is True
+                and item.get("itemName") == device_name
+            ]
+            if len(matches) > 1:
+                return False
+            if len(matches) == 1 and matches[0].get("itemValue") == device:
+                candidates.append((source.name, device))
+        if len(candidates) != 1:
+            return False
+        input_name, device = candidates[0]
+        if await self._is_source_active(input_name) is not True:
+            return False
+        # 照合中の手動出力開始やデバイス変更を上書きしない。
+        if (await self._get_input_settings(input_name)).get(
+            "device"
+        ) != device:
+            return False
+        response = await self._ws_client.request(
+            "GetCurrentProgramScene", idempotent=True
+        )
+        if (response.res_data or {}).get(
+            "currentProgramSceneName"
+        ) != scene_name:
+            return False
+        if not await self._video_recovery_outputs_inactive():
+            return False
+
+        async def select(value: str) -> None:
+            response = await asyncio.wait_for(
+                self._ws_client.request(
+                    "SetInputSettings",
+                    idempotent=False,
+                    request_data={
+                        "inputName": input_name,
+                        "inputSettings": {"device": value},
+                        "overlay": True,
+                    },
+                ),
+                timeout=3.0,
+            )
+            if (
+                response.req_status.get("result") is not True
+                or response.req_status.get("code") != 100
+            ):
+                raise DeviceError(
+                    "OBSが映像入力の再選択要求を拒否しました",
+                    "OBS_VIDEO_INPUT_RESET_FAILED",
+                )
+
+        # operation lock 待ちの間に開始要求が出た場合も入力を変更しない。
+        if not can_recover():
+            return False
+        try:
+            await select("")
+            await asyncio.sleep(0.25)
+        finally:
+            # 解除の応答失敗やキャンセルでも復元する。ロックは復元まで保持する。
+            restore = asyncio.create_task(select(device))
+            try:
+                await asyncio.wait_for(asyncio.shield(restore), timeout=5.0)
+            except asyncio.CancelledError:
+                await asyncio.wait_for(asyncio.shield(restore), timeout=5.0)
+                raise
+            finally:
+                if not restore.done():
+                    restore.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await restore
+        self._logger.info(
+            "映像入力の再選択要求が完了しました", input_name=input_name
+        )
+        return True
+
+    async def _video_recovery_outputs_inactive(self) -> bool:
+        """無効なリプレイ出力と、状態取得に失敗した出力を区別する。"""
+        for request in (
+            "GetRecordStatus",
+            "GetStreamStatus",
+            "GetReplayBufferStatus",
+        ):
+            response = await self._ws_client.request(request, idempotent=True)
+            status = response.req_status
+            if (
+                request == "GetReplayBufferStatus"
+                and status.get("result") is False
+                and status.get("code") == 604
+            ):
+                # OBSは出力未生成時にInvalidResourceStateを返す。稼働中ではない。
+                continue
+            if (
+                status.get("result") is not True
+                or status.get("code") != 100
+                or (response.res_data or {}).get("outputActive") is not False
+            ):
+                self._logger.warning(
+                    "OBS出力の停止を確認できないため映像入力の復旧を見送ります",
+                    output_request=request,
+                    status_code=status.get("code"),
+                )
+                return False
+        return True
+
     async def _list_inputs(self) -> list[_OBSInput]:
         response = await self._ws_client.request(
             "GetInputList", idempotent=True

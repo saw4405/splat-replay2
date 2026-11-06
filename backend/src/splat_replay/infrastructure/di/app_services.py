@@ -5,6 +5,15 @@ Phase 3 リファクタリング - アプリケーションサービスの登録
 
 from __future__ import annotations
 
+from typing import cast
+
+from splat_replay.application.interfaces.recording import (
+    VideoInputRecoveryPort,
+)
+from splat_replay.application.services.recording.recording_video_health import (
+    RecordingVideoHealthService,
+)
+
 from splat_replay.application.interfaces.thumbnail_design import (
     ThumbnailAssetsPort,
 )
@@ -74,6 +83,9 @@ from splat_replay.application.use_cases.auto_recording_use_case import (
 from splat_replay.domain.config import AppSettings
 from splat_replay.domain.services import FrameAnalyzer
 from splat_replay.domain.services.state_machine import StateMachine
+from splat_replay.infrastructure.adapters.capture.pillarbox_detector import (
+    classify_pillarbox_frame,
+)
 from splat_replay.infrastructure.adapters.system.ndi_runtime_checker import (
     NDIRuntimeChecker,
 )
@@ -88,6 +100,9 @@ from splat_replay.infrastructure.adapters.system.replay_runtime import (
     ReplaySoftwareChecker,
 )
 from splat_replay.infrastructure.di.runtime_profile import RuntimeProfile
+from splat_replay.infrastructure.test_input import (
+    resolve_configured_test_video,
+)
 
 
 def register_app_services(
@@ -210,6 +225,20 @@ def register_app_services(
             logger=logger,
             replay_bootstrap_resolver=replay_bootstrap_resolver,
             capture_device=capture_device,
+            video_health=(
+                RecordingVideoHealthService(
+                    recorder=cast(
+                        VideoInputRecoveryPort,
+                        container.resolve(VideoRecorderPort),
+                    ),
+                    config=container.resolve(ConfigPort),
+                    classify_frame=classify_pillarbox_frame,
+                    logger=logger,
+                    enabled=lambda: resolve_configured_test_video() is None,
+                )
+                if profile is RuntimeProfile.LIVE
+                else None
+            ),
         )
 
     container.register(

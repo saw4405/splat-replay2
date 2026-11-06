@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 # Type aliases
 RecorderStatus = Literal["started", "paused", "resumed", "stopped"]
+VideoInputState = Literal["pillarboxed", "visible", "unknown"]
 
 
 class CaptureDevicePort(Protocol):
@@ -52,6 +53,17 @@ class CapturePort(Protocol):
     def current_time_seconds(self) -> Optional[float]: ...
 
     def teardown(self) -> None: ...
+
+
+class VideoInputRecoveryPort(Protocol):
+    """設定済み映像入力を安全に再選択する。"""
+
+    async def reselect_video_input(
+        self,
+        device_name: str,
+        *,
+        can_recover: Callable[[], bool] = lambda: True,
+    ) -> bool: ...
 
 
 class VideoRecorderPort(Protocol):

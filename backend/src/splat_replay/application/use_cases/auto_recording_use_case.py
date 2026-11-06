@@ -58,6 +58,9 @@ from splat_replay.application.services.recording.recording_session_service impor
 from splat_replay.application.services.recording.metadata_merger import (
     MetadataMerger,
 )
+from splat_replay.application.services.recording.recording_video_health import (
+    RecordingVideoHealthService,
+)
 from splat_replay.domain.models import (
     Frame,
     GameMode,
@@ -110,6 +113,7 @@ class AutoRecordingUseCase:
         replay_bootstrap_resolver: ReplayBootstrapResolverPort | None = None,
         background_retry_delay_seconds: float = BACKGROUND_RETRY_DELAY_SECONDS,
         capture_device: CaptureDevicePort | None = None,
+        video_health: RecordingVideoHealthService | None = None,
     ):
         self._session = session_service
         self._frame_processor = frame_processor
@@ -132,6 +136,7 @@ class AutoRecordingUseCase:
         self._power_monitor = SwitchPowerMonitor()
         self._background_retry_delay_seconds = background_retry_delay_seconds
         self._capture_device = capture_device
+        self._video_health = video_health
         self._transcription_preparation_task: asyncio.Task[None] | None = None
         self._audio_observation_task: asyncio.Task[None] | None = None
         self._audio_observation_tasks: set[asyncio.Task[None]] = set()
@@ -287,6 +292,8 @@ class AutoRecordingUseCase:
 
     async def _teardown(self) -> None:
         """自動録画のクリーンアップ。"""
+        if self._video_health is not None:
+            self._video_health.interrupt()
         self._power_monitor = self._power_monitor.stop()
         self._request_stop_audio_observation()
         await self._cancel_transcription_preparation()
@@ -323,6 +330,8 @@ class AutoRecordingUseCase:
         while not self._stop_event.is_set():
             # フレーム処理の境界でのみ保守へ移行し、録画開始と競合させない。
             if self.maintenance_check is not None and self.maintenance_check():
+                if self._video_health is not None:
+                    self._video_health.interrupt()
                 await asyncio.sleep(0.1)
                 continue
             # フレーム取得
@@ -343,6 +352,8 @@ class AutoRecordingUseCase:
                     pending_power_on_frames.clear()
                     await self._handle_capture_disconnect_transition()
             if frame is None or not device_is_connected:
+                if self._video_health is not None:
+                    self._video_health.interrupt()
                 # フレーム未到来。CPU スピン緩和のため譲歩。
                 await asyncio.sleep(0.1)
                 continue
@@ -397,6 +408,8 @@ class AutoRecordingUseCase:
                             break
 
                 if self._power_monitor.state is not SwitchPowerState.ARMED:
+                    if self._video_health is not None:
+                        self._video_health.interrupt()
                     continue
 
                 assert captured is not None
@@ -439,6 +452,24 @@ class AutoRecordingUseCase:
         """電源ON確定済みのフレームを現在のフェーズへ一度だけ渡す。"""
         context_snapshot, revision_snapshot = await self._snapshot_context()
         phase = context_snapshot.phase(self._session.state)
+        if self._video_health is not None:
+            reselected = await self._video_health.observe(
+                frame,
+                eligible=lambda: (
+                    self._power_monitor.state is SwitchPowerState.ARMED
+                    and self._session.state is RecordState.STOPPED
+                    and self._context.phase(self._session.state)
+                    is SessionPhase.STANDBY
+                    and not self._stop_event.is_set()
+                    and not (
+                        self.maintenance_check is not None
+                        and self.maintenance_check()
+                    )
+                ),
+                now=asyncio.get_running_loop().time(),
+            )
+            if reselected:
+                return
         self._sync_audio_observation(phase)
         if self.last_phase != phase:
             self.logger.info(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, cast
 
 from structlog.stdlib import BoundLogger
 
@@ -11,6 +11,9 @@ from splat_replay.application.interfaces import (
     OBSSettingsView,
     RecorderStatus,
     VideoRecorderPort,
+)
+from splat_replay.application.interfaces.recording import (
+    VideoInputRecoveryPort,
 )
 from splat_replay.domain.config import VideoStorageSettings
 from splat_replay.infrastructure.adapters.video.replay_recorder_controller import (
@@ -129,6 +132,21 @@ class AdaptiveVideoRecorder(VideoRecorderPort):
     async def teardown(self) -> None:
         if self._active_recorder is not None:
             await self._active_recorder.teardown()
+
+    async def reselect_video_input(
+        self,
+        device_name: str,
+        *,
+        can_recover: Callable[[], bool] = lambda: True,
+    ) -> bool:
+        """リプレイ入力では実機へ接続せず、稼働済みの実機入力だけ復旧する。"""
+        if resolve_configured_test_video() is not None:
+            return False
+        if self._active_key != "live_capture" or self._live_recorder is None:
+            return False
+        return await cast(
+            VideoInputRecoveryPort, self._live_recorder
+        ).reselect_video_input(device_name, can_recover=can_recover)
 
     async def check_audio_input_health(
         self, input_name: str, *, sample_duration_seconds: float
