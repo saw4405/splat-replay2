@@ -18,6 +18,7 @@
   import { fetchRemoteAccessStatus, type RemoteAccessStatus } from '../../api/remoteAccess';
   import SpeechTestDialog from './SpeechTestDialog.svelte';
   import SpeechDataNotice from '../../../common/components/SpeechDataNotice.svelte';
+  import LegalDocumentsDialog from './LegalDocumentsDialog.svelte';
   import ThumbnailDesignDialog from './ThumbnailDesignDialog.svelte';
   import type { ThumbnailDesign } from '../../api/thumbnailDesign';
 
@@ -42,6 +43,7 @@
   let activeSectionId = $state<string | null>(null);
   let successMessageTimer: ReturnType<typeof setTimeout> | null = null;
   let speechTestOpen = $state(false);
+  let legalDocumentsOpen = $state(false);
   let thumbnailDesignOpen = $state(false);
   const thumbnailDesignField = $derived(
     sections.flatMap((section) => section.fields).find((field) => field.type === 'thumbnail_design')
@@ -185,6 +187,7 @@
     successMessage = '';
     activeSectionId = null;
     speechTestOpen = false;
+    legalDocumentsOpen = false;
     thumbnailDesignOpen = false;
     remoteAccessStatus = null;
     displayMode = 'basic';
@@ -266,9 +269,7 @@
 
   async function refreshDeviceChoices(): Promise<void> {
     try {
-      const response = await fetch('/api/settings?refresh=true', {
-        cache: 'no-store',
-      });
+      const response = await fetch('/api/settings?refresh=true', { cache: 'no-store' });
       if (!response.ok) {
         return;
       }
@@ -751,29 +752,39 @@
 {#snippet settingsHeader()}
   <div class="settings-dialog-header">
     <h2 id="dialog-title">設定</h2>
-    <fieldset class="display-mode-switch">
-      <legend class="sr-only">設定項目の表示範囲</legend>
-      <label class:selected={displayMode === 'basic'}>
-        <input
-          type="radio"
-          name="settings-display-mode"
-          value="basic"
-          checked={displayMode === 'basic'}
-          onchange={() => selectDisplayMode('basic')}
-        />
-        <span>基本設定</span>
-      </label>
-      <label class:selected={displayMode === 'all'}>
-        <input
-          type="radio"
-          name="settings-display-mode"
-          value="all"
-          checked={displayMode === 'all'}
-          onchange={() => selectDisplayMode('all')}
-        />
-        <span>すべての設定</span>
-      </label>
-    </fieldset>
+    <div class="settings-header-actions">
+      <button
+        class="legal-documents-button"
+        type="button"
+        onclick={() => (legalDocumentsOpen = true)}
+        data-testid="settings-legal-documents-button"
+      >
+        利用条件・第三者通知
+      </button>
+      <fieldset class="display-mode-switch">
+        <legend class="sr-only">設定項目の表示範囲</legend>
+        <label class:selected={displayMode === 'basic'}>
+          <input
+            type="radio"
+            name="settings-display-mode"
+            value="basic"
+            checked={displayMode === 'basic'}
+            onchange={() => selectDisplayMode('basic')}
+          />
+          <span>基本設定</span>
+        </label>
+        <label class:selected={displayMode === 'all'}>
+          <input
+            type="radio"
+            name="settings-display-mode"
+            value="all"
+            checked={displayMode === 'all'}
+            onchange={() => selectDisplayMode('all')}
+          />
+          <span>すべての設定</span>
+        </label>
+      </fieldset>
+    </div>
   </div>
 {/snippet}
 
@@ -938,6 +949,7 @@
 </BaseDialog>
 
 <SpeechTestDialog bind:open={speechTestOpen} speechSettings={speechTestSettings} />
+<LegalDocumentsDialog bind:open={legalDocumentsOpen} />
 {#if thumbnailDesignOpen && thumbnailDesignField?.value}
   <ThumbnailDesignDialog
     bind:open={thumbnailDesignOpen}
@@ -977,6 +989,36 @@
 
   .settings-dialog-header h2 {
     flex: 0 0 auto;
+  }
+
+  .settings-header-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .legal-documents-button {
+    flex: 0 0 auto;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid rgba(var(--theme-rgb-accent), 0.45);
+    border-radius: 0.625rem;
+    background: rgba(var(--theme-rgb-accent), 0.1);
+    color: rgba(var(--theme-rgb-white), 0.94);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .legal-documents-button:hover {
+    background: rgba(var(--theme-rgb-accent), 0.2);
+  }
+
+  .legal-documents-button:focus-visible {
+    outline: 2px solid var(--theme-accent-color);
+    outline-offset: 2px;
   }
 
   .sr-only {
@@ -1434,6 +1476,15 @@
       flex-direction: column;
       align-items: stretch;
       gap: 0.65rem;
+    }
+
+    .settings-header-actions {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .legal-documents-button {
+      width: 100%;
     }
 
     .display-mode-switch {

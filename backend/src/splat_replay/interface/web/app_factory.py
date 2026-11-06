@@ -26,6 +26,7 @@ from splat_replay.interface.web.routers import (
     create_file_serving_router,
     create_history_router,
     create_imported_videos_router,
+    create_legal_documents_router,
     create_metadata_router,
     create_notifications_router,
     create_process_router,
@@ -307,6 +308,7 @@ def create_app(
     app.include_router(
         create_imported_videos_router(server.imported_video_service)
     )
+    app.include_router(create_legal_documents_router(server.project_root))
 
     # === SPA用 Catch-all ルート (最後に定義してAPIルートより優先度を下げる) ===
     if frontend_exists:

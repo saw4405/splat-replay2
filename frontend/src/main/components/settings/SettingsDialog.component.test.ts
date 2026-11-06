@@ -76,87 +76,6 @@ describe('SettingsDialog.svelte', () => {
   // 初期表示テスト
   // ========================================
 
-  it('保存区分に保持トグルと保存先を表示し現在値を保存する', async () => {
-    const user = userEvent.setup();
-    const mockSections: SettingsSection[] = [
-      {
-        id: 'storage',
-        label: '動画保存',
-        fields: [
-          {
-            id: 'keep_recordings_after_edit',
-            label: '編集後も元録画を保持',
-            description: 'オン: 保持 / オフ: 削除。保管先: /videos/retained/recorded',
-            type: 'boolean',
-            requirement: 'optional',
-            display_level: 'basic',
-            value: false,
-            user_editable: true,
-          },
-          {
-            id: 'keep_edited_after_upload',
-            label: 'アップロード後も編集済み動画を保持',
-            description: 'オン: 保持 / オフ: 削除。保管先: /videos/retained/edited',
-            type: 'boolean',
-            requirement: 'optional',
-            display_level: 'basic',
-            value: false,
-            user_editable: true,
-          },
-        ],
-      },
-    ];
-    fetchMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ sections: mockSections }),
-    });
-
-    render(SettingsDialog, { props: { open: true } });
-
-    await user.click(await screen.findByRole('radio', { name: 'すべての設定' }));
-    await user.click(await screen.findByTestId('settings-section-storage'));
-    const recordedField = screen.getByTestId(
-      'settings-field-storage-storage-keep_recordings_after_edit'
-    );
-    const editedField = screen.getByTestId(
-      'settings-field-storage-storage-keep_edited_after_upload'
-    );
-    const recordedCheckbox = within(recordedField).getByRole('checkbox', {
-      name: '編集後も元録画を保持',
-    });
-    const editedCheckbox = within(editedField).getByRole('checkbox', {
-      name: 'アップロード後も編集済み動画を保持',
-    });
-
-    expect(recordedCheckbox).not.toBeChecked();
-    expect(editedCheckbox).not.toBeChecked();
-    expect(recordedField).toHaveTextContent('オン: 保持 / オフ: 削除');
-    expect(recordedField).toHaveTextContent('/videos/retained/recorded');
-    expect(editedField).toHaveTextContent('/videos/retained/edited');
-
-    await user.click(recordedCheckbox);
-    await user.click(editedCheckbox);
-    await user.click(screen.getByRole('button', { name: '保存' }));
-
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: '設定' })).not.toBeInTheDocument();
-    });
-    const updateCall = fetchMock.mock.calls.find(
-      ([url, options]) => url === '/api/settings' && options?.method === 'PUT'
-    );
-    expect(updateCall).toBeDefined();
-    const updatePayload = JSON.parse(updateCall?.[1]?.body as string) as {
-      sections: Array<{ id: string; values: Record<string, boolean> }>;
-    };
-    expect(updatePayload.sections).toContainEqual({
-      id: 'storage',
-      values: {
-        keep_recordings_after_edit: true,
-        keep_edited_after_upload: true,
-      },
-    });
-  });
-
   it('open=falseの時はダイアログが表示されない', () => {
     render(SettingsDialog, { props: { open: false } });
 
@@ -187,6 +106,42 @@ describe('SettingsDialog.svelte', () => {
 
     const heading = screen.getByRole('heading', { name: '設定' });
     expect(heading).toBeInTheDocument();
+  });
+
+  it('通知文書の読込に失敗しても設定を保存でき、文書内容を保存payloadへ含めない', async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/settings')) {
+        if (init?.method === 'PUT') {
+          return { ok: true, status: 200 } as Response;
+        }
+        return { ok: true, json: async () => ({ sections: [] }) } as Response;
+      }
+      if (url === '/api/legal/documents') {
+        return { ok: false, status: 503 } as Response;
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+
+    render(SettingsDialog, { props: { open: true } });
+    await user.click(await screen.findByTestId('settings-legal-documents-button'));
+    const legalDialog = await screen.findByRole('dialog', {
+      name: '利用条件・第三者通知',
+    });
+    expect(await within(legalDialog).findByRole('alert')).toHaveTextContent(
+      '通知文書一覧を読み込めませんでした。'
+    );
+    await user.click(within(legalDialog).getByRole('button', { name: '閉じる' }));
+
+    const settingsDialog = screen.getByRole('dialog', { name: '設定' });
+    await user.click(within(settingsDialog).getByRole('button', { name: '保存' }));
+
+    const saveCall = fetchMock.mock.calls.find(
+      ([input, init]) => String(input) === '/api/settings' && init?.method === 'PUT'
+    );
+    expect(saveCall).toBeDefined();
+    expect(JSON.parse(String(saveCall?.[1]?.body))).toEqual({ sections: [] });
   });
 
   it('タイトル行の切替は基本設定を初期選択し、すべての設定で追加項目を表示する', async () => {
@@ -511,6 +466,87 @@ describe('SettingsDialog.svelte', () => {
     ).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalledWith('/api/remote-access/status', {
       cache: 'no-store',
+    });
+  });
+
+  it('保存区分に保持トグルと保存先を表示し現在値を保存する', async () => {
+    const user = userEvent.setup();
+    const mockSections: SettingsSection[] = [
+      {
+        id: 'storage',
+        label: '動画保存',
+        fields: [
+          {
+            id: 'keep_recordings_after_edit',
+            label: '編集後も元録画を保持',
+            description: 'オン: 保持 / オフ: 削除。保管先: /videos/retained/recorded',
+            type: 'boolean',
+            requirement: 'optional',
+            display_level: 'basic',
+            value: false,
+            user_editable: true,
+          },
+          {
+            id: 'keep_edited_after_upload',
+            label: 'アップロード後も編集済み動画を保持',
+            description: 'オン: 保持 / オフ: 削除。保管先: /videos/retained/edited',
+            type: 'boolean',
+            requirement: 'optional',
+            display_level: 'basic',
+            value: false,
+            user_editable: true,
+          },
+        ],
+      },
+    ];
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ sections: mockSections }),
+    });
+
+    render(SettingsDialog, { props: { open: true } });
+
+    await user.click(await screen.findByRole('radio', { name: 'すべての設定' }));
+    await user.click(await screen.findByTestId('settings-section-storage'));
+    const recordedField = screen.getByTestId(
+      'settings-field-storage-storage-keep_recordings_after_edit'
+    );
+    const editedField = screen.getByTestId(
+      'settings-field-storage-storage-keep_edited_after_upload'
+    );
+    const recordedCheckbox = within(recordedField).getByRole('checkbox', {
+      name: '編集後も元録画を保持',
+    });
+    const editedCheckbox = within(editedField).getByRole('checkbox', {
+      name: 'アップロード後も編集済み動画を保持',
+    });
+
+    expect(recordedCheckbox).not.toBeChecked();
+    expect(editedCheckbox).not.toBeChecked();
+    expect(recordedField).toHaveTextContent('オン: 保持 / オフ: 削除');
+    expect(recordedField).toHaveTextContent('/videos/retained/recorded');
+    expect(editedField).toHaveTextContent('/videos/retained/edited');
+
+    await user.click(recordedCheckbox);
+    await user.click(editedCheckbox);
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '設定' })).not.toBeInTheDocument();
+    });
+    const updateCall = fetchMock.mock.calls.find(
+      ([url, options]) => url === '/api/settings' && options?.method === 'PUT'
+    );
+    expect(updateCall).toBeDefined();
+    const updatePayload = JSON.parse(updateCall?.[1]?.body as string) as {
+      sections: Array<{ id: string; values: Record<string, boolean> }>;
+    };
+    expect(updatePayload.sections).toContainEqual({
+      id: 'storage',
+      values: {
+        keep_recordings_after_edit: true,
+        keep_edited_after_upload: true,
+      },
     });
   });
 
@@ -1168,6 +1204,10 @@ describe('SettingsDialog.svelte', () => {
     expect(within(basicRecordingSection).getByText('キャプチャデバイス名')).toBeInTheDocument();
     expect(within(basicRecordingSection).getByText('OBS WebSocket ホスト')).toBeInTheDocument();
 
+    expect(
+      within(basicRecordingSection).getAllByText('送信されるデータとログの保存場所')
+    ).toHaveLength(1);
+
     await user.click(screen.getByRole('radio', { name: 'すべての設定' }));
 
     await waitFor(() => {
@@ -1203,8 +1243,19 @@ describe('SettingsDialog.svelte', () => {
       expect(screen.getByText('キャプチャデバイス名')).toBeInTheDocument();
       expect(screen.getByText('OBS WebSocket ホスト')).toBeInTheDocument();
       expect(screen.getByText('文字起こしを有効にする')).toBeInTheDocument();
+      expect(screen.getAllByText('送信されるデータとログの保存場所')).toHaveLength(1);
     });
+    await user.click(screen.getByText('送信されるデータとログの保存場所'));
+    expect(screen.getByRole('link', { name: 'Groq のデータ取扱い' })).toHaveAttribute(
+      'href',
+      'https://console.groq.com/docs/your-data'
+    );
+    expect(
+      screen.getByText(/文字起こしを有効\/無効にする設定は次回の録画開始から反映されます/)
+    ).toBeInTheDocument();
     expect(screen.getAllByText('必須')).toHaveLength(2);
+    await user.click(screen.getByRole('radio', { name: '基本設定', exact: true }));
+    expect(screen.getAllByText('送信されるデータとログの保存場所')).toHaveLength(1);
   });
 
   it('boolean設定は現在状態を可視テキストでも表示する', async () => {

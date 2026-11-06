@@ -47,4 +47,12 @@ test('settings-persistence', async ({ page }) => {
   await page.getByTestId('settings-section-storage').click();
   await expect(recordedField.getByRole('checkbox', { name: recordedLabel })).toBeChecked();
   await expect(editedField.getByRole('checkbox', { name: editedLabel })).toBeChecked();
+
+  await page.getByTestId('settings-legal-documents-button').click();
+  const legalDialog = page.getByRole('dialog', { name: '利用条件・第三者通知' });
+  await expect(legalDialog).toBeVisible();
+  await legalDialog.getByRole('button', { name: 'LICENSE', exact: true }).click();
+  await expect(legalDialog.getByTestId('legal-document-body')).toContainText(
+    'Splat Replay 個人・非営利用ライセンス 1.0'
+  );
 });

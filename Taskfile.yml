@@ -167,6 +167,9 @@ tasks:
       - task: build:frontend
       - task: build:backend
       - task: build:postprocess
+      - task: verify:legal
+        vars:
+          LEGAL_BUNDLE_DIR: "{{.DIST_DIR}}/_internal/legal"
 
   build:macos:
     desc: 固定出力先の macOS アプリを同じ署名で更新する
@@ -249,6 +252,9 @@ tasks:
     desc: Sign the outer macOS app with the pinned self-signed identity
     platforms: [darwin]
     cmds:
+      - task: verify:legal
+        vars:
+          LEGAL_BUNDLE_DIR: "{{.DIST_ROOT}}/SplatReplay.app/Contents/Resources/legal"
       - '{{.VENV_PYTHON}} scripts/macos_code_signing.py sign "{{.DIST_ROOT}}/SplatReplay.app"'
 
   build:macos:verify:
@@ -268,6 +274,7 @@ tasks:
           test ! -e "$app/Contents/Resources/config/settings.toml"
           test ! -e "$app/Contents/Resources/videos"
           test -z "$(find "$app" -name flac-mac -print -quit)"
+          "{{.VENV_PYTHON}}" scripts/verify_legal_bundle.py --source backend/packaging/legal --bundle "$app/Contents/Resources/legal" --project-license LICENSE
           "{{.VENV_PYTHON}}" scripts/macos_code_signing.py verify "$app"
         platforms: [darwin]
       - cmd: echo "Verified {{.DIST_ROOT}}/SplatReplay.app (arm64, io.github.saw4405.splatreplay)"
@@ -318,10 +325,17 @@ tasks:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "io.github.saw4405.splatreplay"
           /usr/bin/lipo -verify_arch arm64 "$app/Contents/MacOS/SplatReplay"
           test -z "$(/usr/bin/find "$app" -name flac-mac -print -quit)"
+          "{{.VENV_PYTHON}}" scripts/verify_legal_bundle.py --source backend/packaging/legal --bundle "$app/Contents/Resources/legal" --project-license LICENSE
           "{{.VENV_PYTHON}}" scripts/macos_code_signing.py verify "$app"
           echo "Verified {{.DIST_ROOT}}/SplatReplay.dmg"
         platforms: [darwin]
 
+  verify:legal:
+    desc: Verify bundled legal notices match their reviewed source texts
+    vars:
+      LEGAL_BUNDLE_DIR: "{{.DIST_DIR}}/_internal/legal"
+    cmds:
+      - '{{.VENV_PYTHON}} scripts/verify_legal_bundle.py --source backend/packaging/legal --bundle "{{.LEGAL_BUNDLE_DIR}}" --project-license LICENSE'
 
   clean:macos:
     desc: Clean macOS app bundle build artifacts

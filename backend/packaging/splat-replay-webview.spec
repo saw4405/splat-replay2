@@ -37,6 +37,8 @@ pythonnet_runtime_dir = (
 datas = [
     # フロントエンドdist（_internal内に配置）
     (str(repo_root / 'frontend' / 'dist'), 'frontend/dist'),
+    # LICENSE と収録済み第三者通知（_internal/legal 内に配置）
+    (str(backend_root / 'packaging' / 'legal'), 'legal'),
     # certifi SSL certificates（_internal内に配置）
     (certifi.where(), 'certifi'),
 ]
