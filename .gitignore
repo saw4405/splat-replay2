@@ -192,6 +192,9 @@ pyvenv.cfg
 pip-selfcheck.json
 
 ### Windows ###
+# macOS Finder metadata
+.DS_Store
+
 # Windows thumbnail cache files
 Thumbs.db
 Thumbs.db:encryptable
