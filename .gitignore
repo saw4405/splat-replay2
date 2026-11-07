@@ -231,3 +231,6 @@ backend/outputs/
 .serena/
 installation_state.toml
 .task/
+
+# ショート動画のローカル参考資料
+/.codex/skills/create-short-video/reference/
