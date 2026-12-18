@@ -12,6 +12,7 @@ from splat_replay.application.interfaces import (
     VideoAssetRepositoryPort,
     VideoRecorderPort,
 )
+from splat_replay.application.interfaces.recording import RecordingStartFailed
 from splat_replay.infrastructure.adapters.video.recorder_with_transcription import (
     RecorderWithTranscription,
 )
@@ -123,6 +124,23 @@ async def test_transcriber_is_prepared_before_recording_hot_path() -> None:
 
     assert factory_calls == 2
     assert events == ["video", "state", "transcription", "microphone"]
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_start_event_does_not_start_transcription() -> None:
+    events: list[str] = []
+
+    class FailedRecorder(_VideoRecorderStub):
+        async def start(self) -> None:
+            await super().start()
+            raise RecordingStartFailed("録画を開始できませんでした")
+
+    recorder = _recorder(FailedRecorder(events), _TranscriberStub(events))
+    await recorder.setup()
+    with pytest.raises(RecordingStartFailed):
+        await recorder.start()
+    assert events == ["video"]
+    assert not recorder._recording_started
 
 
 @pytest.mark.asyncio

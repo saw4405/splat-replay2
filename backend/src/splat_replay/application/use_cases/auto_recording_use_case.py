@@ -48,6 +48,9 @@ from splat_replay.application.services.recording.commands import (
 from splat_replay.application.services.recording.phase_handler_registry import (
     PhaseHandlerRegistry,
 )
+from splat_replay.application.services.recording.ingame_handler import (
+    MAX_RECORDING_SECONDS,
+)
 from splat_replay.application.services.recording.recording_context import (
     RecordingContext,
     SessionPhase,
@@ -75,6 +78,11 @@ WELCOME_MESSAGE = "🎮🎮🎮 Let's play! 🎮🎮🎮"
 AutoRecordingState = Literal["idle", "running", "stopped"]
 BACKGROUND_RETRY_DELAY_SECONDS = 5.0
 CAPTURE_DEVICE_CHECK_INTERVAL_SECONDS = 1.0
+PHASE_TIMEOUT_SECONDS: Mapping[SessionPhase, float] = {
+    SessionPhase.MATCHING: 120.0,
+    SessionPhase.POST_FINISH: 60.0,
+    SessionPhase.RESULT: 10.0,
+}
 POWER_ON_WAIT_CAPTURE_INTERVAL_SECONDS = 1.0
 CAPTURE_DISCONNECTED_RETRY_INTERVAL_SECONDS = 1.0
 POWER_ON_CHECK_INTERVAL_SECONDS = 0.0
@@ -125,6 +133,8 @@ class AutoRecordingUseCase:
         self.logger = logger
         self._stop_event = asyncio.Event()
         self.last_phase = None
+        self._phase_started_at: float | None = None
+        self._recording_started_at: float | None = None
         self._state_lock = asyncio.Lock()
         self._state: AutoRecordingState = "idle"
         self._task: asyncio.Task[bool] | None = None
@@ -229,6 +239,8 @@ class AutoRecordingUseCase:
             電源OFF検出フラグ（True: 電源OFFで終了、False: 通常終了）
         """
         self.last_phase = None
+        self._phase_started_at = None
+        self._recording_started_at = None
         self._last_record_state = self._session.state
         self._power_monitor = SwitchPowerMonitor()
         self._audio_health_last_status = None
@@ -476,6 +488,62 @@ class AutoRecordingUseCase:
                 f"フェーズが変更されました: {self.last_phase} -> {phase}"
             )
             self.last_phase = phase
+            self._phase_started_at = asyncio.get_running_loop().time()
+
+        now = asyncio.get_running_loop().time()
+        if self._session.state in (RecordState.RECORDING, RecordState.PAUSED):
+            if self._recording_started_at is None:
+                self._recording_started_at = now
+        else:
+            self._recording_started_at = None
+        if (
+            self._session.state is RecordState.PAUSED
+            and not context_snapshot.finish
+            and context_snapshot.result_frame is None
+            and self._recording_started_at is not None
+            and now - self._recording_started_at >= MAX_RECORDING_SECONDS
+        ):
+            await self._execute_command(
+                RecordingCommand.stop_recording(
+                    context_snapshot, reason="録画時間制限（10分）"
+                ),
+                base_context=context_snapshot,
+            )
+            return
+        limit = PHASE_TIMEOUT_SECONDS.get(phase)
+        # PAUSED の試合中は phase() が MATCHING を返すため対象外とする。
+        if (
+            limit is not None
+            and self._phase_started_at is not None
+            and now - self._phase_started_at >= limit
+            and not (
+                phase is SessionPhase.MATCHING
+                and self._session.state is not RecordState.STOPPED
+            )
+        ):
+            self.logger.warning(
+                "録画フェーズがタイムアウトしました",
+                phase=phase.name,
+                timeout_seconds=limit,
+            )
+            if self._session.state in (
+                RecordState.RECORDING,
+                RecordState.PAUSED,
+            ):
+                command = RecordingCommand.stop_recording(
+                    context_snapshot, reason="フェーズのタイムアウト"
+                )
+            else:
+                # 保存が完了していない場合は情報を保持する。
+                if self._session.has_unfinished_stop:
+                    self._phase_started_at = now
+                    return
+                command = RecordingCommand.reset_metadata(
+                    context_snapshot, reason="停止済みフェーズのタイムアウト"
+                )
+            await self._execute_command(command, base_context=context_snapshot)
+            self._phase_started_at = now
+            return
 
         command = await self._phase_handlers.handle_frame(
             frame,
@@ -691,9 +759,13 @@ class AutoRecordingUseCase:
 
         handler = action_handlers.get(command.action)
         if handler:
-            await handler()
-            # Service の副作用実行後、最新の context を取得
-            await self._sync_context_from_service(base_context=base_context)
+            try:
+                await handler()
+            finally:
+                # 失敗時にも Service のロールバック結果を反映する。
+                await self._sync_context_from_service(
+                    base_context=base_context
+                )
 
     async def _handle_stop_recording(self) -> None:
         """録画停止処理（result_frame を渡す必要がある）。"""

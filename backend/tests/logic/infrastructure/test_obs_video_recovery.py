@@ -9,6 +9,10 @@ from structlog.stdlib import BoundLogger
 
 from splat_replay.domain.config import OBSSettings
 from splat_replay.domain.exceptions import DeviceError
+from splat_replay.application.interfaces.recording import (
+    RecordingStartFailed,
+    RecordingStartUnconfirmed,
+)
 from splat_replay.infrastructure.adapters.obs.recorder_controller import (
     OBSRecorderController,
 )
@@ -150,6 +154,68 @@ def _controller(ws: _WebSocket) -> OBSRecorderController:
     )
     controller._ws_client = cast(OBSWebSocketClient, ws)
     return controller
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["active", "inactive", "unknown"])
+async def test_recording_start_checks_actual_obs_status(outcome: str) -> None:
+    class StartWebSocket(_WebSocket):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = False
+
+        async def request(
+            self,
+            request_type: str,
+            idempotent: bool = False,
+            request_data: dict[str, object] | None = None,
+        ) -> SimpleNamespace:
+            if request_type == "StartRecord":
+                self.started = True
+                return _response({})
+            if request_type == "GetRecordStatus":
+                if self.started and outcome == "unknown":
+                    return _response({})
+                return _response(
+                    {
+                        "outputActive": self.started and outcome == "active",
+                        "outputPaused": False,
+                    }
+                )
+            return await super().request(
+                request_type, idempotent=idempotent, request_data=request_data
+            )
+
+    controller = _controller(StartWebSocket())
+    if outcome == "active":
+        await controller.start()
+    else:
+        error = (
+            RecordingStartFailed
+            if outcome == "inactive"
+            else RecordingStartUnconfirmed
+        )
+        with pytest.raises(error):
+            await controller.start()
+
+
+@pytest.mark.asyncio
+async def test_unknown_initial_recording_status_does_not_start_recording() -> (
+    None
+):
+    class UnknownWebSocket(_WebSocket):
+        async def request(
+            self,
+            request_type: str,
+            idempotent: bool = False,
+            request_data: dict[str, object] | None = None,
+        ) -> SimpleNamespace:
+            if request_type == "GetRecordStatus":
+                return _response({})
+            raise AssertionError(f"unexpected request: {request_type}")
+
+    with pytest.raises(RecordingStartUnconfirmed):
+        await _controller(UnknownWebSocket()).start()
 
 
 @pytest.mark.asyncio

@@ -197,6 +197,9 @@ class RecorderWithTranscription(RecorderWithTranscriptionPort):
         for listener in self._status_listeners:
             await listener(status)
         if status == "started":
+            # 自動開始中は OBS の実状態確認後に文字起こしを始める。
+            if self._recording_starting:
+                return
             self._recording_started = True
             await self._start_transcription()
         elif status == "stopped":

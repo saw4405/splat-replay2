@@ -17,6 +17,14 @@ from splat_replay.application.interfaces import (
 from splat_replay.application.interfaces.data import (
     AudioInputHealthCheckResult,
 )
+from splat_replay.application.interfaces.recording import (
+    RecordingStartFailed,
+    RecordingStartUnconfirmed,
+)
+from splat_replay.domain.events.recording_events import (
+    RecordingStarted,
+    RecordingStartProblem,
+)
 from splat_replay.application.services.recording.recording_audio_health import (
     RecordingAudioHealthService,
 )
@@ -28,6 +36,9 @@ from splat_replay.application.services.recording.recording_preparation import (
 )
 from splat_replay.application.services.recording.recording_session_service import (
     RecordingSessionService,
+)
+from splat_replay.application.services.recording.auto_recorder import (
+    AutoRecorder,
 )
 from splat_replay.domain.models import SwitchPowerState
 from splat_replay.domain.models import RecordingMetadata
@@ -418,8 +429,79 @@ async def test_start_sets_missing_timestamp_without_repeating_audio_health_check
     assert recorder.audio_checks == []
     assert recorder.started is True
     assert service.state is RecordState.RECORDING
-    assert publisher.events == []
+    assert len(publisher.events) == 1
+    assert isinstance(publisher.events[0], RecordingStarted)
     assert service.context.metadata.started_at == expected_started_at
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,expected_state,status",
+    [
+        (RecordingStartFailed("failed"), RecordState.STOPPED, "failed"),
+        (
+            RecordingStartUnconfirmed("unknown"),
+            RecordState.RECORDING,
+            "unknown",
+        ),
+    ],
+)
+async def test_start_problem_notifies_without_cancelling_recording(
+    error: Exception, expected_state: RecordState, status: str
+) -> None:
+    recorder = _RecorderSpy(_healthy_result(), start_error=error)
+    publisher = _DomainPublisherSpy()
+    service = RecordingSessionService(
+        state_machine=StateMachine(),
+        recorder=cast(RecorderWithTranscriptionPort, recorder),
+        asset_repository=cast(
+            VideoAssetRepositoryPort, _AssetRepositoryStub()
+        ),
+        analyzer=cast(Any, _AnalyzerStub()),
+        logger=cast(Any, _LoggerStub()),
+        context=RecordingContext(),
+        domain_publisher=cast(Any, publisher),
+    )
+    with pytest.raises(type(error)):
+        await service.start()
+    assert service.state is expected_state
+    auto_recorder = AutoRecorder.__new__(AutoRecorder)
+    auto_recorder._session = service
+    assert auto_recorder.get_state() == (
+        "UNKNOWN" if status == "unknown" else "STOPPED"
+    )
+    assert recorder.cancel_calls == 0
+    assert len(publisher.events) == 1
+    assert isinstance(publisher.events[0], RecordingStartProblem)
+    assert publisher.events[0].status == status
+
+
+@pytest.mark.asyncio
+async def test_recording_events_wait_for_start_verification() -> None:
+    publisher = _DomainPublisherSpy()
+    recorder = _RecorderSpy(_healthy_result())
+    service = RecordingSessionService(
+        state_machine=StateMachine(),
+        recorder=cast(RecorderWithTranscriptionPort, recorder),
+        asset_repository=cast(
+            VideoAssetRepositoryPort, _AssetRepositoryStub()
+        ),
+        analyzer=cast(Any, _AnalyzerStub()),
+        logger=cast(Any, _LoggerStub()),
+        context=RecordingContext(),
+        domain_publisher=cast(Any, publisher),
+    )
+
+    async def emit_start_then_fail() -> None:
+        await service._on_recorder_status_change("started")
+        await service._on_recorder_status_change("stopped")
+        raise RecordingStartFailed("failed")
+
+    setattr(recorder, "start", emit_start_then_fail)
+    with pytest.raises(RecordingStartFailed):
+        await service.start()
+    assert len(publisher.events) == 1
+    assert isinstance(publisher.events[0], RecordingStartProblem)
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,7 @@ export type DomainEventType =
   | 'domain.battle.schedule_changed'
   | 'domain.recording.paused'
   | 'domain.recording.started'
+  | 'domain.recording.start_problem'
   | 'domain.recording.resumed'
   | 'domain.recording.stopped'
   | 'domain.recording.cancelled'

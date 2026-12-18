@@ -272,6 +272,9 @@ class AutoRecorder:
         """
         from splat_replay.domain.services.state_machine import RecordState
 
+        if self._session.start_unconfirmed:
+            return "UNKNOWN"
+
         state_map = {
             RecordState.STOPPED: "STOPPED",
             RecordState.RECORDING: "RECORDING",

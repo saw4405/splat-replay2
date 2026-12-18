@@ -6,7 +6,7 @@
  */
 
 // 録画制御
-export type RecorderState = 'STOPPED' | 'RECORDING' | 'PAUSED';
+export type RecorderState = 'STOPPED' | 'RECORDING' | 'PAUSED' | 'UNKNOWN';
 export type RecorderPreviewMode = 'live_capture' | 'video_file';
 export type AutoRecorderState = 'idle' | 'running' | 'stopped';
 export type SwitchPowerState =

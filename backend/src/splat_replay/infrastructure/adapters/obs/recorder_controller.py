@@ -1064,9 +1064,13 @@ class OBSRecorderController(VideoRecorderPort):
         response = await self._ws_client.request(
             "GetRecordStatus", idempotent=True
         )
-        if response.res_data is None:
-            return False, False
-        active = bool(response.res_data.get("outputActive", False))
+        if response.res_data is None or not isinstance(
+            response.res_data.get("outputActive"), bool
+        ):
+            raise DeviceError(
+                "録画状態を確認できません", "OBS_RECORD_STATUS_UNKNOWN"
+            )
+        active = response.res_data["outputActive"]
         paused = bool(response.res_data.get("outputPaused", False))
         return active, paused
 
@@ -1074,12 +1078,47 @@ class OBSRecorderController(VideoRecorderPort):
     async def start(self) -> None:
         """録画を開始。"""
         self._logger.info("録画開始要求")
-        active, _ = await self._get_record_status()
+        from splat_replay.application.interfaces.recording import (
+            RecordingStartFailed,
+            RecordingStartUnconfirmed,
+        )
+
+        try:
+            active, _ = await self._get_record_status()
+        except Exception as exc:
+            raise RecordingStartUnconfirmed(
+                "録画状態を確認できません"
+            ) from exc
         if active:
             self._logger.warning("録画は既に開始済みです")
             return
-        await self._ws_client.request("StartRecord")
-        self._logger.info("録画開始完了")
+        try:
+            await self._ws_client.request("StartRecord")
+        except Exception as exc:
+            self._logger.warning(
+                "録画開始要求の結果を確認します", error=str(exc)
+            )
+        for attempt in range(3):
+            try:
+                status = await self._ws_client.request(
+                    "GetRecordStatus", idempotent=True
+                )
+                if status.res_data is None or not isinstance(
+                    status.res_data.get("outputActive"), bool
+                ):
+                    raise RecordingStartUnconfirmed("録画状態を確認できません")
+            except RecordingStartUnconfirmed:
+                raise
+            except Exception as exc:
+                raise RecordingStartUnconfirmed(
+                    "録画状態を確認できません"
+                ) from exc
+            if status.res_data["outputActive"]:
+                self._logger.info("録画開始完了")
+                return
+            if attempt < 2:
+                await asyncio.sleep(0.25)
+        raise RecordingStartFailed("録画を開始できませんでした")
 
     @_guard_obs_operation
     async def stop(self) -> Path | None:

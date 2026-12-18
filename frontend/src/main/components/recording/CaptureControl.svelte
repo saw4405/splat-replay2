@@ -51,6 +51,9 @@
     if (currentSwitchPowerState === 'capture_disconnected') {
       return 'disconnected';
     }
+    if (currentRecorderState === 'UNKNOWN') {
+      return 'checking';
+    }
     if (currentRecorderState === 'PAUSED') {
       return 'paused';
     }

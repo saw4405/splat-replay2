@@ -122,7 +122,7 @@
   }
 
   function isSpeechDisplayAvailable(): boolean {
-    return recorderState !== 'STOPPED';
+    return recorderState === 'RECORDING' || recorderState === 'PAUSED';
   }
 
   function startListeningState(durationMs: number = SPEECH_LISTENING_TIMEOUT_MS): void {
@@ -157,6 +157,9 @@
     eventSource?.close();
     eventSource = subscribeDomainEvents((event: DomainEvent) => {
       switch (event.type) {
+        case 'domain.recording.start_problem':
+          recorderState = event.payload.status === 'failed' ? 'STOPPED' : 'UNKNOWN';
+          break;
         case 'domain.recording.started':
         case 'domain.recording.resumed':
           recorderState = 'RECORDING';

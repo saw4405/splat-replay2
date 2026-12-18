@@ -29,6 +29,14 @@ RecorderStatus = Literal["started", "paused", "resumed", "stopped"]
 VideoInputState = Literal["pillarboxed", "visible", "unknown"]
 
 
+class RecordingStartFailed(RuntimeError):
+    """録画が開始していないことを確認した。"""
+
+
+class RecordingStartUnconfirmed(RuntimeError):
+    """録画開始後の状態を確認できなかった。"""
+
+
 class CaptureDevicePort(Protocol):
     """Capture-device connectivity abstraction."""
 

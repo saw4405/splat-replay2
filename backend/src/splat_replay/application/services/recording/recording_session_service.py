@@ -20,6 +20,11 @@ from splat_replay.application.interfaces import (
     VideoAssetRepositoryPort,
 )
 from splat_replay.application.metadata import recording_metadata_to_dict
+from splat_replay.application.interfaces.recording import (
+    RecordingStartFailed,
+    RecordingStartUnconfirmed,
+)
+from splat_replay.domain.events.recording_events import RecordingStartProblem
 from splat_replay.application.services.recording.metadata_merger import (
     MetadataMerger,
 )
@@ -100,6 +105,10 @@ class RecordingSessionService:
         self._domain_publisher = domain_publisher
         self._battle_history_service = battle_history_service
         self._pending_stop_reason: Literal["stop", "cancel"] | None = None
+        self._has_unfinished_stop = False
+        self._start_in_progress = False
+        self._start_unconfirmed = False
+        self._started_event_published = False
         self._clock = clock or _WallClock()
         self._audio_health = audio_health
         self._last_audio_health_log_state: tuple[str, str] | None = None
@@ -122,6 +131,16 @@ class RecordingSessionService:
     def state(self) -> RecordState:
         """現在の録画状態を取得する。"""
         return self.sm.state
+
+    @property
+    def has_unfinished_stop(self) -> bool:
+        """保存が完了していない停止処理の情報を保持している。"""
+        return self._has_unfinished_stop
+
+    @property
+    def start_unconfirmed(self) -> bool:
+        """録画開始中または開始結果を確認できていない。"""
+        return self._start_in_progress or self._start_unconfirmed
 
     def update_context(self, context: RecordingContext) -> None:
         """コンテキストを更新する（UseCase から呼ばれる）。
@@ -159,6 +178,8 @@ class RecordingSessionService:
             status_message: 録画状態（"started", "paused", "resumed", "stopped"）
         """
         self.logger.debug("録画機器の状態", message=status_message)
+        if not self._start_in_progress:
+            self._start_unconfirmed = False
 
         # OBS手動開始を検出
         if (
@@ -229,7 +250,11 @@ class RecordingSessionService:
             await self.reset()
 
         # 録画状態イベントはOBSの状態通知で統一して発行する
-        self._publish_recorder_state_event(status_message)
+        if not (
+            self._start_in_progress
+            and status_message in ("started", "stopped")
+        ):
+            self._publish_recorder_state_event(status_message)
 
     # ================================================================
     # 録画制御
@@ -251,12 +276,39 @@ class RecordingSessionService:
             metadata=metadata,
             battle_started_at=started_at,
         )
-        await self.sm.handle(RecordEvent.START)
+        self._start_in_progress = True
         try:
+            await self.sm.handle(RecordEvent.START)
             await self.recorder.start()
+            if self.sm.state is RecordState.STOPPED:
+                raise RecordingStartFailed("録画を開始できませんでした")
+        except RecordingStartFailed:
+            if self.sm.state is not RecordState.STOPPED:
+                await self.sm.handle(RecordEvent.STOP)
+            await self.reset()
+            if self._domain_publisher:
+                self._domain_publisher.publish_domain_event(
+                    RecordingStartProblem(status="failed")
+                )
+            raise
+        except RecordingStartUnconfirmed:
+            self._start_unconfirmed = True
+            if self._domain_publisher:
+                self._domain_publisher.publish_domain_event(
+                    RecordingStartProblem(status="unknown")
+                )
+            raise
         except Exception as exc:
             await self._rollback_failed_start(exc)
+            self._start_unconfirmed = self.sm.state is not RecordState.STOPPED
+            if self._domain_publisher:
+                self._domain_publisher.publish_domain_event(
+                    RecordingStartProblem(status="unknown")
+                )
             raise
+        finally:
+            self._start_in_progress = False
+        self._publish_recorder_state_event("started")
 
     async def _rollback_failed_start(self, start_error: Exception) -> None:
         """OBSの実状態を停止処理で照合し、確認できた時だけ戻す。"""
@@ -365,6 +417,7 @@ class RecordingSessionService:
             return
 
         self._pending_stop_reason = "stop"
+        self._has_unfinished_stop = True
         await self.sm.handle(RecordEvent.STOP)
         video, srt = await self.recorder.stop()
         self.logger.info("録画を停止", video=str(video))
@@ -395,6 +448,7 @@ class RecordingSessionService:
 
         # 録画停止後、次のバトル検出のためにコンテキストをリセット
         await self.reset()
+        self._has_unfinished_stop = False
 
     async def _extract_and_apply_result(self) -> None:
         """結果フレームから詳細情報を抽出し、メタデータに適用する。"""
@@ -478,6 +532,9 @@ class RecordingSessionService:
             return
 
         if status_message == "started":
+            if self._started_event_published:
+                return
+            self._started_event_published = True
             event = RecordingStarted(
                 session_id="current",
                 game_mode=(
@@ -496,6 +553,7 @@ class RecordingSessionService:
         elif status_message == "resumed":
             event = RecordingResumed(session_id="current")
         elif status_message == "stopped":
+            self._started_event_published = False
             if self._pending_stop_reason == "cancel":
                 event = RecordingCancelled(session_id="current")
             else:

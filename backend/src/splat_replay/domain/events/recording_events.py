@@ -23,6 +23,14 @@ class RecordingStarted(DomainEvent):
 
 
 @dataclass(frozen=True)
+class RecordingStartProblem(DomainEvent):
+    """録画開始に失敗した、または状態を確認できなかった。"""
+
+    EVENT_TYPE: ClassVar[str] = "domain.recording.start_problem"
+    status: str = "failed"
+
+
+@dataclass(frozen=True)
 class RecordingPaused(DomainEvent):
     """Recording session has been paused."""
 

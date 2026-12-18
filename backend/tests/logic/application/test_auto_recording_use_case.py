@@ -195,6 +195,7 @@ class _SessionSpy:
             AudioInputHealthCheckResult
         ] = asyncio.Queue()
         self.recording_starts = 0
+        self.has_unfinished_stop = False
 
     @property
     def context(self) -> RecordingContext:
@@ -253,6 +254,106 @@ class _SessionSpy:
         self._events.append("stop")
         self.context_at_stop = self.updated_contexts[-1]
         self.result_frame_at_stop = await get_result_frame()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "phase,state,elapsed,expected,unfinished",
+    [
+        (SessionPhase.MATCHING, RecordState.STOPPED, 119.0, "wait", False),
+        (SessionPhase.MATCHING, RecordState.STOPPED, 121.0, "reset", False),
+        (SessionPhase.MATCHING, RecordState.STOPPED, 121.0, "wait", True),
+        (SessionPhase.POST_FINISH, RecordState.PAUSED, 59.0, "wait", False),
+        (SessionPhase.POST_FINISH, RecordState.PAUSED, 60.0, "stop", False),
+        (SessionPhase.RESULT, RecordState.RECORDING, 11.0, "stop", False),
+        (SessionPhase.RESULT, RecordState.STOPPED, 11.0, "reset", False),
+        (SessionPhase.RESULT, RecordState.STOPPED, 11.0, "wait", True),
+        (SessionPhase.STANDBY, RecordState.STOPPED, 10000.0, "wait", False),
+    ],
+)
+async def test_phase_timeout_recovers_or_saves(
+    phase: SessionPhase,
+    state: RecordState,
+    elapsed: float,
+    expected: str,
+    unfinished: bool,
+) -> None:
+    frame = cast(Frame, np.ones((8, 8, 3), dtype=np.uint8))
+    context = RecordingContext()
+    if phase is SessionPhase.MATCHING:
+        context = replace(
+            context,
+            metadata=replace(context.metadata, started_at=datetime.now()),
+        )
+    elif phase is SessionPhase.POST_FINISH:
+        context = replace(context, finish=True)
+    elif phase is SessionPhase.RESULT:
+        context = replace(context, result_frame=frame)
+    session = _SessionSpy(events=[])
+    session.state = state
+    session.has_unfinished_stop = unfinished
+
+    async def reset_metadata() -> None:
+        session.update_context(RecordingContext())
+
+    reset_metadata_mock = AsyncMock(side_effect=reset_metadata)
+    stop_mock = AsyncMock()
+    setattr(session, "reset_metadata", reset_metadata_mock)
+    setattr(session, "stop", stop_mock)
+    phases = _PhaseHandlersSpy(drained_context=context, events=[])
+    use_case = AutoRecordingUseCase(
+        session_service=cast(RecordingSessionService, session),
+        frame_processor=cast(FrameProcessingService, object()),
+        phase_handlers=cast(PhaseHandlerRegistry, phases),
+        context=context,
+        capture=cast(CapturePort, object()),
+        capture_producer=cast(FrameCaptureProducer, object()),
+        publisher_worker=cast(PublisherWorker, object()),
+        logger=cast(LoggerPort, _LoggerStub()),
+    )
+    await use_case._process_armed_frame(frame)
+    assert use_case._phase_started_at is not None
+    use_case._phase_started_at -= elapsed
+    await use_case._process_armed_frame(frame)
+    assert reset_metadata_mock.await_count == (1 if expected == "reset" else 0)
+    assert stop_mock.await_count == (1 if expected == "stop" else 0)
+    if expected == "reset":
+        assert use_case._context.phase(session.state) is SessionPhase.STANDBY
+    elif unfinished and phase is SessionPhase.RESULT:
+        assert use_case._context.result_frame is frame
+    elif unfinished:
+        assert use_case._context.metadata.started_at is not None
+
+
+@pytest.mark.asyncio
+async def test_paused_game_stops_at_recording_time_limit() -> None:
+    frame = cast(Frame, np.ones((8, 8, 3), dtype=np.uint8))
+    context = RecordingContext(
+        metadata=RecordingMetadata(started_at=datetime.now()),
+        battle_started_at=1.0,
+    )
+    session = _SessionSpy(events=[])
+    session.state = RecordState.PAUSED
+    stop_mock = AsyncMock()
+    setattr(session, "stop", stop_mock)
+    use_case = AutoRecordingUseCase(
+        session_service=cast(RecordingSessionService, session),
+        frame_processor=cast(FrameProcessingService, object()),
+        phase_handlers=cast(
+            PhaseHandlerRegistry,
+            _PhaseHandlersSpy(drained_context=context, events=[]),
+        ),
+        context=context,
+        capture=cast(CapturePort, object()),
+        capture_producer=cast(FrameCaptureProducer, object()),
+        publisher_worker=cast(PublisherWorker, object()),
+        logger=cast(LoggerPort, _LoggerStub()),
+    )
+    await use_case._process_armed_frame(frame)
+    assert use_case._recording_started_at is not None
+    use_case._recording_started_at -= 601
+    await use_case._process_armed_frame(frame)
+    stop_mock.assert_awaited_once()
 
 
 def test_is_reset_context_returns_true_for_default_context() -> None:
