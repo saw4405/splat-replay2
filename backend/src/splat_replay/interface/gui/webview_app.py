@@ -9,6 +9,7 @@ import base64
 import importlib
 import multiprocessing
 import os
+import secrets
 import sys
 import threading
 import time
@@ -426,6 +427,7 @@ def start_backend_server(
     port: int = 8000,
     shutdown_event: ProcessEvent | None = None,
     desktop_signals: DesktopSignals | None = None,
+    startup_id: str | None = None,
 ) -> None:
     """FastAPIバックエンドサーバーを起動。
 
@@ -459,6 +461,16 @@ def start_backend_server(
             app = factory()
             app.state.desktop_signals = desktop_signals
             app.state.desktop_shutdown_event = shutdown_event
+            if startup_id is not None:
+                identity = startup_id
+
+                @app.get(f"/api/desktop/startup/{identity}")
+                async def startup_identity() -> dict[str, str]:
+                    return {"startup_id": identity}
+
+                # 既存アプリの末尾にある画面配信の catch-all より先に照合する。
+                app.router.routes.insert(0, app.router.routes.pop())
+
             return app
 
         server = uvicorn.Server(
@@ -502,6 +514,7 @@ def wait_for_backend(
     logger: BoundLogger | None = None,
     stop_event: threading.Event | None = None,
     backend_process: BaseProcess | None = None,
+    startup_id: str | None = None,
 ) -> bool:
     """バックエンドサーバーの起動を待機。
 
@@ -531,8 +544,16 @@ def wait_for_backend(
                 return False
 
             try:
-                response = client.get(f"{url}/api/health", timeout=2.0)
-                if response.status_code == 200:
+                path = (
+                    f"/api/desktop/startup/{startup_id}"
+                    if startup_id is not None
+                    else "/api/health"
+                )
+                response = client.get(f"{url}{path}", timeout=2.0)
+                if response.status_code == 200 and (
+                    startup_id is None
+                    or response.json() == {"startup_id": startup_id}
+                ):
                     logger.info("Backend is ready", url=url)
                     return True
                 logger.warning(
@@ -559,6 +580,7 @@ def _load_frontend_when_ready(
     frontend_url: str,
     stop_event: threading.Event,
     logger: BoundLogger,
+    startup_id: str | None = None,
 ) -> bool:
     """バックエンド準備完了後、起動画面を本画面へ切り替える。"""
     try:
@@ -567,6 +589,7 @@ def _load_frontend_when_ready(
             logger=logger,
             stop_event=stop_event,
             backend_process=backend_process,
+            startup_id=startup_id,
         )
         if stop_event.is_set():
             return False
@@ -610,6 +633,7 @@ class SplatReplayWebViewApp:
         desktop_control: DesktopControl | None = None,
         background: bool = False,
         hold: bool = False,
+        startup_complete: Callable[[], None] | None = None,
     ) -> None:
         """初期化。
 
@@ -640,6 +664,7 @@ class SplatReplayWebViewApp:
         self.desktop_control = desktop_control
         self.background = background
         self.hold = hold
+        self.startup_complete = startup_complete
 
         # フロントエンドパスを検索
         try:
@@ -662,6 +687,7 @@ class SplatReplayWebViewApp:
 
         # バックエンドサーバーを別プロセスで起動
         backend_shutdown_event = multiprocessing.Event()
+        startup_id = secrets.token_urlsafe(24)
         resident = self.desktop_control is not None or sys.platform == "darwin"
         signals = DesktopSignals() if resident else None
         if signals is not None and not self.hold:
@@ -674,6 +700,7 @@ class SplatReplayWebViewApp:
                 self.backend_port,
                 backend_shutdown_event,
                 signals,
+                startup_id,
             ),
             daemon=True,
         )
@@ -813,6 +840,11 @@ class SplatReplayWebViewApp:
                     assert signals is not None
                     stopping = False
                     while not stop_event.wait(0.1):
+                        if not backend_process.is_alive():
+                            stopping = True
+                            exiting.set()
+                            ui_dispatch(window.destroy)
+                            return
                         if control is not None:
                             for command in (
                                 "show",
@@ -907,14 +939,18 @@ class SplatReplayWebViewApp:
                 ).start()
 
             def finish_startup() -> None:
-                if not _load_frontend_when_ready(
+                ready = _load_frontend_when_ready(
                     window,
                     backend_process,
                     self.backend_url,
                     frontend_url,
                     stop_event,
                     self.logger,
-                ):
+                    startup_id,
+                )
+                if self.startup_complete is not None:
+                    self.startup_complete()
+                if not ready:
                     ui_dispatch(window.show)
 
             # private_mode=Falseでカメラ許可などの設定を永続化
@@ -937,7 +973,8 @@ class SplatReplayWebViewApp:
                 tray.close()
             # クリーンアップ
             self.logger.info("Requesting graceful backend shutdown")
-            backend_shutdown_event.set()
+            if backend_process.is_alive():
+                backend_shutdown_event.set()
             backend_process.join(timeout=30)
             if resident and backend_process.is_alive():
                 self.logger.error(

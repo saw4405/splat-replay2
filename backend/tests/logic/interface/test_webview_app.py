@@ -381,6 +381,33 @@ def test_backend_wait_stops_without_health_request(
     client.__enter__.return_value.get.assert_not_called()
 
 
+@pytest.mark.parametrize("status_code", [200, 404])
+def test_backend_wait_does_not_accept_another_instances_health(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    client = MagicMock()
+    response = Mock(status_code=status_code)
+    response.json.return_value = {"status": "ok"}
+    client.__enter__.return_value.get.return_value = response
+    monkeypatch.setattr(httpx, "Client", Mock(return_value=client))
+    backend_process = Mock()
+    backend_process.is_alive.side_effect = [True, False]
+
+    ready = webview_app.wait_for_backend(
+        "http://127.0.0.1:8000",
+        interval=0,
+        backend_process=backend_process,
+        startup_id="new-instance",
+        logger=Mock(),
+    )
+
+    assert ready is False
+    client.__enter__.return_value.get.assert_called_once_with(
+        "http://127.0.0.1:8000/api/desktop/startup/new-instance", timeout=2.0
+    )
+
+
 def test_backend_server_stops_gracefully_on_parent_signal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -433,6 +460,46 @@ def test_backend_server_stops_gracefully_on_parent_signal(
     server.run.assert_called_once_with()
 
 
+def test_backend_startup_identity_is_unique_to_the_instance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+
+    @app.get("/{path:path}")
+    def catch_all(path: str) -> dict[str, str]:
+        return {"path": path}
+
+    config_factory = Mock(return_value=Mock())
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn.importer",
+        SimpleNamespace(import_from_string=lambda path: lambda: app),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "uvicorn",
+        SimpleNamespace(
+            Config=config_factory, Server=Mock(return_value=Mock())
+        ),
+    )
+    webview_app.start_backend_server(
+        "example.app:factory",
+        desktop_signals=DesktopSignals(),
+        startup_id="one",
+    )
+    app_factory = config_factory.call_args.args[0]
+    with TestClient(app_factory()) as client:
+        response = client.get("/api/desktop/startup/one")
+        assert response.status_code == 200
+        assert response.json() == {"startup_id": "one"}
+        assert client.get("/api/desktop/startup/other").json() == {
+            "path": "api/desktop/startup/other"
+        }
+
+
 def test_webview_close_requests_graceful_backend_shutdown(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -447,7 +514,7 @@ def test_webview_close_requests_graceful_backend_shutdown(
     startup_video.write_bytes(b"video")
     window = MagicMock()
     backend_process = MagicMock()
-    backend_process.is_alive.return_value = False
+    backend_process.is_alive.side_effect = [True, False, False]
     process_factory = Mock(return_value=backend_process)
     monkeypatch.setattr(multiprocessing, "Process", process_factory)
     monkeypatch.setattr(
@@ -460,6 +527,7 @@ def test_webview_close_requests_graceful_backend_shutdown(
         sys.modules,
         "webview",
         SimpleNamespace(
+            settings={},
             create_window=lambda **kwargs: window,
             start=lambda *args, **kwargs: None,
         ),
@@ -478,6 +546,50 @@ def test_webview_close_requests_graceful_backend_shutdown(
     backend_process.join.assert_called_once_with(timeout=30)
     backend_process.terminate.assert_not_called()
     backend_process.kill.assert_not_called()
+
+
+def test_startup_lock_is_released_when_backend_becomes_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(webview_app.sys, "platform", "linux")
+    monkeypatch.setattr(multiprocessing, "Event", threading.Event)
+    backend = MagicMock()
+    backend.is_alive.return_value = False
+    monkeypatch.setattr(multiprocessing, "Process", Mock(return_value=backend))
+    monkeypatch.setattr(
+        webview_app, "_install_macos_camera_permission_delegate", Mock()
+    )
+    monkeypatch.setattr(
+        webview_app, "_install_macos_graceful_quit_delegate", Mock()
+    )
+    monkeypatch.setattr(
+        webview_app, "_load_frontend_when_ready", Mock(return_value=True)
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "webview",
+        SimpleNamespace(
+            settings={},
+            create_window=lambda **kwargs: MagicMock(),
+            start=lambda callback, **kwargs: callback(),
+        ),
+    )
+    frontend = tmp_path / "frontend" / "dist"
+    frontend.mkdir(parents=True)
+    (frontend / "index.html").write_text("", encoding="utf-8")
+    video = tmp_path / "startup.mp4"
+    video.write_bytes(b"video")
+    release = Mock()
+
+    SplatReplayWebViewApp(
+        project_root=tmp_path,
+        startup_video=video,
+        logger=Mock(),
+        backend_app_module="example.app:factory",
+        startup_complete=release,
+    ).run()
+
+    release.assert_called_once()
 
 
 @pytest.mark.parametrize("tray_fails", [False, True])
@@ -679,6 +791,7 @@ def test_macos_resident_control_loop_waits_for_backend_before_destroying_window(
         sys.modules,
         "webview",
         SimpleNamespace(
+            settings={},
             create_window=create_window,
             start=start_webview,
         ),

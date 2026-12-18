@@ -55,6 +55,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     instance = None
+    startup_lock = None
     if sys.platform == "win32":
         from splat_replay.infrastructure.adapters.system.desktop_instance import (
             DesktopInstance,
@@ -90,6 +91,26 @@ def main() -> None:
             )
             raise SystemExit(8)
 
+    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+        from splat_replay.interface.gui.macos_startup import (
+            StartupLock,
+            _alert,
+            prepare_startup,
+        )
+
+        try:
+            startup_lock = StartupLock()
+        except OSError:
+            _alert(
+                "起動できません",
+                "別の Splat Replay が起動処理中です。",
+                ("終了",),
+            )
+            raise SystemExit(1) from None
+        if not prepare_startup(8000, Path(sys.executable)):
+            startup_lock.close()
+            raise SystemExit(1)
+
     try:
         logger.info("=== Splat Replay WebView App Starting ===")
         logger.info(f"Python executable: {sys.executable}")
@@ -111,6 +132,7 @@ def main() -> None:
             desktop_control=instance,
             background=args.background,
             hold=args.hold,
+            startup_complete=startup_lock.close if startup_lock else None,
         )
         app_instance.run()
 
@@ -127,6 +149,8 @@ def main() -> None:
         print(f"{'=' * 60}\n")
         raise
     finally:
+        if startup_lock is not None:
+            startup_lock.close()
         if instance is not None:
             instance.close()
 
