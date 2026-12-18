@@ -375,7 +375,6 @@ tasks:
       - task: build:copy-config
       - task: build:copy-assets
       - task: build:create-dirs
-      - task: build:remove-restricted
       - task: build:create-build-warning
       - task: build:move-to-root
       - task: build:show-info
@@ -408,11 +407,6 @@ tasks:
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BUILD_DIST_DIR}}\videos\recorded' | Out-Null"
         ignore_error: true
       - cmd: powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path '{{.BUILD_DIST_DIR}}\videos\edited' | Out-Null"
-        ignore_error: true
-
-  build:remove-restricted:
-    desc: Remove redistribution-prohibited files
-    cmds:
         ignore_error: true
 
   build:create-build-warning:
