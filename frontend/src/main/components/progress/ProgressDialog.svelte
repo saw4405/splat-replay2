@@ -10,6 +10,10 @@
   } from '../../api/assets';
   import BaseDialog from '../../../common/components/BaseDialog.svelte';
   import type { EditUploadStatus, ProgressEvent, VideoAssetPayload } from '../../api/types';
+  import { fetchDecorationStatus, type DecorationStatus } from '../../api/decoration';
+  import DecorationStage from './decoration/DecorationStage.svelte';
+  import DecorationStrip from './decoration/DecorationStrip.svelte';
+  import EditSidebar from './EditSidebar.svelte';
   import { UploadCloud, Film, AlertTriangle, Youtube, SquareStack } from 'lucide-svelte';
   import {
     ProgressStateMachine,
@@ -103,7 +107,7 @@
 
   // --- 本番UI向け追加状態 ---
   let currentStep = $state<
-    'idle' | 'analyzing' | 'merging' | 'packaging' | 'uploading' | 'published'
+    'idle' | 'analyzing' | 'merging' | 'decorating' | 'packaging' | 'uploading' | 'published'
   >('idle');
 
   // 結合時の秒数進行（実進捗と同期）
@@ -127,7 +131,8 @@
   let uploadedVideoIds = $state<string[]>([]);
   const flyingUploadBlockTimers: ReturnType<typeof setTimeout>[] = [];
 
-  const dialogMinHeight = 'min(75vh, 52rem)';
+  // 中身の高さに合わせると映像が縮むので、いつも上限の高さにする
+  const dialogMinHeight = '95vh';
   const dialogMaxHeight = '95vh';
   const streamEventNames = ['progress_event', 'progress'];
   const progressFrameWidth = 960;
@@ -200,6 +205,10 @@
     activeIndex !== null && editItems[activeIndex] ? editItems[activeIndex] : null
   );
   const mergeStepActive = $derived(currentItem?.activeStepKey === 'concat');
+  const decorateMessage = $derived.by<string | null>(() => {
+    const step = currentItem?.steps.find((entry) => entry.key === 'decorate');
+    return currentItem?.activeStepKey === 'decorate' && step ? step.message : null;
+  });
   const uploadStageExpanded = $derived.by(() => {
     return (
       responsiveStage === 'uploading' ||
@@ -294,6 +303,69 @@
       uploadedVideoIds = [...nextUploadedIds];
       completedVideos = completedVideos.filter((video) => !uploadedTitles.has(video.title));
     });
+  });
+
+  // 演出の状況。演出の間とサムネイル作りの間だけ読む
+  let decorationStatus = $state<DecorationStatus | null>(null);
+  let decorationOwner = $state('');
+  let assemblingThumbnail = $state(false);
+  let assembledToken = $state('');
+  const currentOwner = $derived(currentItem?.clips?.video_assets[0]?.video_id ?? '');
+  // 別の動画の編集に移ったら使わない。作業場所が消えた後も、今の動画の間は持ち続ける
+  const decoration = $derived(
+    decorationStatus && decorationOwner === currentOwner ? decorationStatus : null
+  );
+  const decorationPolling = $derived(
+    isOpen &&
+      editTask?.status === 'running' &&
+      (currentItem?.activeStepKey === 'decorate' ||
+        (currentItem?.activeStepKey === 'concat' &&
+          decoration !== null &&
+          decoration.thumbnail_steps === 0 &&
+          decoration.stage === 'thumbnail'))
+  );
+  // 描画とサムネイルは、結合へ移った後も、組み上げが終わるまで見せる
+  const showDecorationStage = $derived(
+    decoration !== null &&
+      (currentItem?.activeStepKey === 'decorate' ||
+        assemblingThumbnail ||
+        (currentItem?.activeStepKey === 'concat' &&
+          decoration.thumbnail_steps > 0 &&
+          assembledToken !== decoration.token))
+  );
+  const showDecorationStrip = $derived(
+    decoration !== null &&
+      currentItem?.activeStepKey === 'decorate' &&
+      decoration.stage !== 'thumbnail'
+  );
+
+  function handleAssembling(assembling: boolean): void {
+    assemblingThumbnail = assembling;
+    if (!assembling && decoration) assembledToken = decoration.token;
+  }
+
+  $effect(() => {
+    if (!decorationPolling) return;
+    const controller = new AbortController();
+    let busy = false;
+    const load = async (): Promise<void> => {
+      if (busy) return;
+      busy = true;
+      const owner = currentOwner;
+      const status = await fetchDecorationStatus(controller.signal);
+      busy = false;
+      // 別のグループの状況は使わない
+      if (status?.matches.some((match) => match.video_id === owner)) {
+        decorationStatus = status;
+        decorationOwner = owner;
+      }
+    };
+    untrack(() => void load());
+    const timer = setInterval(() => void load(), 1000);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
   });
 
   // 現在処理中のクリップアセットの配列
@@ -687,6 +759,8 @@
         currentStep = 'analyzing';
       } else if (currentItem && currentItem.activeStepKey === 'concat') {
         currentStep = 'merging';
+      } else if (currentItem && currentItem.activeStepKey === 'decorate') {
+        currentStep = 'decorating';
       } else {
         currentStep = 'packaging';
       }
@@ -779,24 +853,8 @@
 
   // 完成サムネイルの動的URL再構成
   function getEditedThumbnailUrl(item: ItemState): string {
-    if (!item.clips) return '';
-    const clips = item.clips;
-    if (clips.thumbnail_filename) {
-      return `/thumbnails/edited/${encodeURIComponent(clips.thumbnail_filename)}`;
-    }
-    const firstVideoName = clips.video_assets[0]?.video_id ?? '';
-    const yearMatch = firstVideoName.match(/(\d{4})\d{4}_\d{4}/);
-    const year = yearMatch ? yearMatch[1] : '2026';
-
-    const dateMatch = clips.date_label.match(/(\d{2})\/(\d{2})\s+(\d{2}):/);
-    if (dateMatch) {
-      const yyyymmdd = `${year}${dateMatch[1]}${dateMatch[2]}`;
-      const hh = dateMatch[3];
-      // 拡張子は backend の generate_filename の慣例に則る（通常mp4/mkvだがサムネイル画像は常にpng）
-      const name = `${yyyymmdd}_${hh}_${clips.match_name}_${clips.rule_name}.png`;
-      return `/thumbnails/edited/${encodeURIComponent(name)}`;
-    }
-    return '';
+    const name = item.clips?.thumbnail_filename;
+    return name ? `/thumbnails/edited/${encodeURIComponent(name)}` : '';
   }
 
   function buildProgressImageRequests(): ProgressImageRequest[] {
@@ -1334,6 +1392,7 @@
       <ul>
         <li class:active={currentStep === 'idle'}>待機</li>
         <li class:active={currentStep === 'analyzing'}>解析</li>
+        <li class:active={currentStep === 'decorating'}>演出</li>
         <li class:active={currentStep === 'merging'}>結合</li>
         <li class:active={currentStep === 'packaging'}>パッケージ</li>
         <li class:active={currentStep === 'uploading'}>アップロード</li>
@@ -1366,171 +1425,185 @@
           </div>
         </div>
         <div class="assembly-monitor glass-surface">
-          <!-- マッチ・ルール共通メタデータ表示領域 (動画枠外、直上、左揃え) -->
           {#if currentItem}
-            <div class="common-metadata-overlay paintball-font">
-              <span class="meta-label">MATCH:</span>
-              <span class="meta-value glow-cyan"
-                >{currentItem.clips?.match_name ?? 'バンカラマッチ'}</span
-              >
-              <span class="meta-separator">/</span>
-              <span class="meta-label">RULE:</span>
-              <span class="meta-value glow-cyan"
-                >{currentItem.clips?.rule_name ?? 'ガチエリア'}</span
-              >
-            </div>
+            <EditSidebar
+              matchName={currentItem.clips?.match_name ?? 'バンカラマッチ'}
+              ruleName={currentItem.clips?.rule_name ?? 'ガチエリア'}
+              dateLabel={currentItem.clips?.date_label?.replace('\n', ' ') ?? ''}
+              clips={activeClips}
+              stepKey={currentItem.activeStepKey}
+              {decorateMessage}
+              stepPercent={editTask?.progressPercent ?? null}
+              {decoration}
+              mergingIndex={currentMergingInfo.clipIndex}
+              stageName={getStageDisplayName}
+            />
           {/if}
 
-          <!-- ビデオプレビュー画面 -->
-          <div
-            class="video-preview-window"
-            class:has-preview-backdrop={Boolean(lastPreviewImage)}
-            style={backgroundImageStyle(lastPreviewImage)}
-            use:trackPreviewViewport
-          >
-            {#if hasPreviewImage || lastPreviewImage}
-              <div class="preview-container">
-                {#if previewList.length === 0 && lastPreviewImage}
-                  <img
-                    class="preview-bg"
-                    src={lastPreviewImage}
-                    alt="Preview Frame"
-                    data-testid="progress-main-image"
-                  />
-                {/if}
-                {#each previewList as p (p.id)}
-                  {#if p.isFinal}
-                    <!-- svelte:crossfade 向けキーのバインド（待機エリアへの吸い込み用） -->
-                    <div
-                      class="preview-animation-wrapper"
-                      class:final-settled={p.finalSettled}
-                      style={previewWrapperStyle(p)}
-                      out:send={{ key: p.id }}
-                    >
-                      <img
-                        class="preview-bg preview-final"
-                        src={p.image || p.fallbackImage || ''}
-                        alt="Final Thumbnail"
-                        data-testid="progress-main-image"
-                      />
-                    </div>
-                  {:else}
-                    <!-- 結合中の1分ごと表示 -->
-                    {#key p.image}
+          <div class="assembly-stage">
+            <div class="video-slot">
+              <!-- ビデオプレビュー画面 -->
+              <div
+                class="video-preview-window"
+                class:has-preview-backdrop={Boolean(lastPreviewImage)}
+                style={backgroundImageStyle(lastPreviewImage)}
+                use:trackPreviewViewport
+              >
+                {#if hasPreviewImage || lastPreviewImage}
+                  <div class="preview-container">
+                    {#if previewList.length === 0 && lastPreviewImage}
                       <img
                         class="preview-bg"
-                        src={p.image}
+                        src={lastPreviewImage}
                         alt="Preview Frame"
                         data-testid="progress-main-image"
-                        in:pushLeftIn={{ animate: p.animatePushLeft }}
-                        out:pushLeftOut={{ animate: p.animatePushLeft }}
                       />
-                    {/key}
-                  {/if}
-                {/each}
-              </div>
-            {:else}
-              <div class="video-preview-empty">
-                <Film size={48} class="muted-icon" />
-                <p>動画結合を開始します...</p>
-              </div>
-            {/if}
-          </div>
-
-          <!-- マルチシークバーエリア（タイムスケジュールごとに縦並び） -->
-          <div class="multi-timeline-area">
-            {#if editItems.length === 0}
-              <div class="empty-timeline-placeholder">
-                <span>編集対象グループがありません</span>
-              </div>
-            {/if}
-
-            {#each visibleEditItems as item (item.clips?.video_assets[0]?.video_id ?? item.title)}
-              {@const isCurrent = activeIndex !== null && editItems[activeIndex] === item}
-              {@const clips = item.clips?.video_assets ?? []}
-
-              <div
-                class="timeline-row"
-                class:active={isCurrent}
-                animate:flip={{ duration: 700 }}
-                in:slideFadeUp={{ duration: 700 }}
-              >
-                <!-- 上部の日時表示 -->
-                <div class="timeline-date-header paintball-font" class:active={isCurrent}>
-                  {item.clips?.date_label
-                    ? item.clips.date_label.replace('\n', ' ')
-                    : '06/27 00:00～'}
-                </div>
-
-                <!-- シークバーとインジケーター全体 -->
-                <div class="timeline-track-wrapper" class:no-transition={isResetting}>
-                  <!-- レートピン留め表示 (バトルクリップのすぐ上に配置) -->
-                  {#if isCurrent && clips.length > 0}
-                    {#each getRateTags(clips) as tag}
-                      {@const tagLeft = getClipLeftPercent(tag.clipIndex, clips)}
-                      <div
-                        class="timeline-rate-tag paintball-font {getRateColorClass(
-                          item.clips?.match_name
-                        )}"
-                        style={`left: ${tagLeft}%;`}
-                      >
-                        {tag.value}
-                      </div>
-                    {/each}
-                  {/if}
-
-                  <div class="timeline-track glass-surface" class:inactive={!isCurrent}>
-                    <!-- クリップブロック -->
-                    {#each clips as clip, clipIdx}
-                      {@const startSec = clipCumulativeStarts[clipIdx] ?? 0}
-                      {@const endSec = startSec + clip.duration_seconds}
-                      {@const isMerged = isCurrent ? visibleMergeProgressSeconds >= endSec : false}
-                      {@const isMerging = isCurrent
-                        ? visibleMergeProgressSeconds > startSec &&
-                          visibleMergeProgressSeconds < endSec
-                        : false}
-                      {@const isUnmerged = isCurrent
-                        ? visibleMergeProgressSeconds <= startSec
-                        : true}
-                      {@const ownerId = `edit-item:${item.clips?.video_assets[0]?.video_id ?? item.title}`}
-                      {@const slotId = `clip:${clipIdx}:${clip.video_id}`}
-                      {@const thumbnailUrl = readyImageUrl(ownerId, slotId)}
-
-                      <!-- クリップ内進行率 -->
-                      {@const clipProgressPercent = isMerging
-                        ? ((visibleMergeProgressSeconds - startSec) / clip.duration_seconds) * 100
-                        : 0}
-
-                      <div
-                        class="timeline-block"
-                        class:active={isMerging}
-                        class:unmerged={isUnmerged}
-                        class:merged-right={isMerged && clipIdx < clips.length - 1}
-                        class:merged-left={isCurrent
-                          ? visibleMergeProgressSeconds >= startSec && clipIdx > 0
-                          : false}
-                        style={`flex: ${clip.duration_seconds};`}
-                      >
-                        <!-- 暗いモノクロ下層 (ピクセルストレッチ背景) -->
+                    {/if}
+                    {#each previewList as p (p.id)}
+                      {#if p.isFinal}
+                        <!-- svelte:crossfade 向けキーのバインド（待機エリアへの吸い込み用） -->
                         <div
-                          class="stretch-bg-unmerged"
-                          style={thumbnailUrl
-                            ? `border-image-source: url('${thumbnailUrl}');`
-                            : undefined}
-                        ></div>
-                        <!-- 暗いモノクロ下層 (中央高さ合わせ) -->
-                        {#if thumbnailUrl}
+                          class="preview-animation-wrapper"
+                          class:final-settled={p.finalSettled}
+                          style={previewWrapperStyle(p)}
+                          out:send={{ key: p.id }}
+                        >
                           <img
-                            class="thumbnail-unmerged-fg"
-                            src={thumbnailUrl}
-                            alt="thumb unmerged fg"
+                            class="preview-bg preview-final"
+                            src={p.image || p.fallbackImage || ''}
+                            alt="Final Thumbnail"
+                            data-testid="progress-main-image"
                           />
-                        {/if}
+                        </div>
+                      {:else}
+                        <!-- 結合中の1分ごと表示 -->
+                        {#key p.image}
+                          <img
+                            class="preview-bg"
+                            src={p.image}
+                            alt="Preview Frame"
+                            data-testid="progress-main-image"
+                            in:pushLeftIn={{ animate: p.animatePushLeft }}
+                            out:pushLeftOut={{ animate: p.animatePushLeft }}
+                          />
+                        {/key}
+                      {/if}
+                    {/each}
+                  </div>
+                {:else}
+                  <div class="video-preview-empty">
+                    <Film size={48} class="muted-icon" />
+                    {#if !decorateMessage}<p>動画結合を開始します...</p>{/if}
+                  </div>
+                {/if}
+                {#if showDecorationStage && decoration}
+                  {#key decoration.token}
+                    <DecorationStage status={decoration} onAssembling={handleAssembling} />
+                  {/key}
+                {/if}
+              </div>
+            </div>
 
-                        <!-- 明るいカラー上層 (ピクセルストレッチ背景) -->
+            {#if showDecorationStrip && decoration}
+              <DecorationStrip status={decoration} />
+            {/if}
+
+            <!-- マルチシークバーエリア（タイムスケジュールごとに縦並び） -->
+            <div class="multi-timeline-area" class:hidden={showDecorationStrip}>
+              {#if editItems.length === 0}
+                <div class="empty-timeline-placeholder">
+                  <span>編集対象グループがありません</span>
+                </div>
+              {/if}
+
+              {#each visibleEditItems as item (item.clips?.video_assets[0]?.video_id ?? item.title)}
+                {@const isCurrent = activeIndex !== null && editItems[activeIndex] === item}
+                {@const clips = item.clips?.video_assets ?? []}
+
+                <div
+                  class="timeline-row"
+                  class:active={isCurrent}
+                  animate:flip={{ duration: 700 }}
+                  in:slideFadeUp={{ duration: 700 }}
+                >
+                  <!-- 上部の日時表示 -->
+                  <div class="timeline-date-header paintball-font" class:active={isCurrent}>
+                    {item.clips?.date_label
+                      ? item.clips.date_label.replace('\n', ' ')
+                      : '06/27 00:00～'}
+                  </div>
+
+                  <!-- シークバーとインジケーター全体 -->
+                  <div class="timeline-track-wrapper" class:no-transition={isResetting}>
+                    <!-- レートピン留め表示 (バトルクリップのすぐ上に配置) -->
+                    {#if isCurrent && clips.length > 0}
+                      {#each getRateTags(clips) as tag}
+                        {@const tagLeft = getClipLeftPercent(tag.clipIndex, clips)}
                         <div
-                          class="stretch-bg-merged"
-                          style={`
+                          class="timeline-rate-tag paintball-font {getRateColorClass(
+                            item.clips?.match_name
+                          )}"
+                          style={`left: ${tagLeft}%;`}
+                        >
+                          {tag.value}
+                        </div>
+                      {/each}
+                    {/if}
+
+                    <div class="timeline-track glass-surface" class:inactive={!isCurrent}>
+                      <!-- クリップブロック -->
+                      {#each clips as clip, clipIdx}
+                        {@const startSec = clipCumulativeStarts[clipIdx] ?? 0}
+                        {@const endSec = startSec + clip.duration_seconds}
+                        {@const isMerged = isCurrent
+                          ? visibleMergeProgressSeconds >= endSec
+                          : false}
+                        {@const isMerging = isCurrent
+                          ? visibleMergeProgressSeconds > startSec &&
+                            visibleMergeProgressSeconds < endSec
+                          : false}
+                        {@const isUnmerged = isCurrent
+                          ? visibleMergeProgressSeconds <= startSec
+                          : true}
+                        {@const ownerId = `edit-item:${item.clips?.video_assets[0]?.video_id ?? item.title}`}
+                        {@const slotId = `clip:${clipIdx}:${clip.video_id}`}
+                        {@const thumbnailUrl = readyImageUrl(ownerId, slotId)}
+
+                        <!-- クリップ内進行率 -->
+                        {@const clipProgressPercent = isMerging
+                          ? ((visibleMergeProgressSeconds - startSec) / clip.duration_seconds) * 100
+                          : 0}
+
+                        <div
+                          class="timeline-block"
+                          class:active={isMerging}
+                          class:unmerged={isUnmerged}
+                          class:merged-right={isMerged && clipIdx < clips.length - 1}
+                          class:merged-left={isCurrent
+                            ? visibleMergeProgressSeconds >= startSec && clipIdx > 0
+                            : false}
+                          style={`flex: ${clip.duration_seconds};`}
+                        >
+                          <!-- 暗いモノクロ下層 (ピクセルストレッチ背景) -->
+                          <div
+                            class="stretch-bg-unmerged"
+                            style={thumbnailUrl
+                              ? `border-image-source: url('${thumbnailUrl}');`
+                              : undefined}
+                          ></div>
+                          <!-- 暗いモノクロ下層 (中央高さ合わせ) -->
+                          {#if thumbnailUrl}
+                            <img
+                              class="thumbnail-unmerged-fg"
+                              src={thumbnailUrl}
+                              alt="thumb unmerged fg"
+                            />
+                          {/if}
+
+                          <!-- 明るいカラー上層 (ピクセルストレッチ背景) -->
+                          <div
+                            class="stretch-bg-merged"
+                            style={`
                             ${thumbnailUrl ? `border-image-source: url('${thumbnailUrl}');` : ''}
                             ${
                               isMerged
@@ -1540,96 +1613,97 @@
                                   : 'clip-path: inset(0 100% 0 0); opacity: 0;'
                             }
                           `}
-                        ></div>
-                        <!-- 明るいカラー上層 (中央高さ合わせ) -->
-                        {#if thumbnailUrl}
-                          <img
-                            class="thumbnail-merged-fg"
-                            style={isMerged
-                              ? 'clip-path: inset(0 0 0 0); opacity: 1;'
-                              : isMerging
-                                ? `clip-path: inset(0 ${100 - clipProgressPercent}% 0 0); opacity: 1;`
-                                : 'clip-path: inset(0 100% 0 0); opacity: 0;'}
-                            src={thumbnailUrl}
-                            alt="thumb merged fg"
-                          />
-                        {/if}
+                          ></div>
+                          <!-- 明るいカラー上層 (中央高さ合わせ) -->
+                          {#if thumbnailUrl}
+                            <img
+                              class="thumbnail-merged-fg"
+                              style={isMerged
+                                ? 'clip-path: inset(0 0 0 0); opacity: 1;'
+                                : isMerging
+                                  ? `clip-path: inset(0 ${100 - clipProgressPercent}% 0 0); opacity: 1;`
+                                  : 'clip-path: inset(0 100% 0 0); opacity: 0;'}
+                              src={thumbnailUrl}
+                              alt="thumb merged fg"
+                            />
+                          {/if}
 
-                        <!-- WIN/LOSEカラーフレーム＆勝敗表示 -->
-                        <div
-                          class="block-info-overlay"
-                          style={`border-bottom: 3.5px solid ${clip.judgement === 'WIN' ? 'rgb(255, 255, 20)' : 'rgb(130, 100, 255)'};`}
-                        >
-                          <span
-                            class="block-judgement paintball-font"
-                            class:judgement-win={clip.judgement === 'WIN'}
-                            class:judgement-lose={clip.judgement === 'LOSE'}
+                          <!-- WIN/LOSEカラーフレーム＆勝敗表示 -->
+                          <div
+                            class="block-info-overlay"
+                            style={`border-bottom: 3.5px solid ${clip.judgement === 'WIN' ? 'rgb(255, 255, 20)' : 'rgb(130, 100, 255)'};`}
                           >
-                            {clip.judgement}
-                          </span>
-                        </div>
-
-                        <!-- 結合完了時の光のライン演出 -->
-                        {#if isCurrent && isMerged && clipIdx < clips.length - 1}
-                          <div class="merge-flash-line"></div>
-                        {/if}
-                      </div>
-                    {/each}
-
-                    <!-- 再生ヘッド -->
-                    {#if isCurrent && visibleMergeProgressSeconds > 0}
-                      {@const playheadMin = Math.floor(visibleMergeProgressSeconds / 60)}
-                      {@const playheadSec = Math.floor(visibleMergeProgressSeconds % 60)}
-                      <div
-                        class="timeline-playhead"
-                        style={`left: ${currentMergingInfo.percent}%;`}
-                      >
-                        <div class="playhead-line"></div>
-                        <div class="playhead-badge">
-                          {String(playheadMin).padStart(2, '0')}:{String(playheadSec).padStart(
-                            2,
-                            '0'
-                          )}
-                        </div>
-                      </div>
-                    {/if}
-
-                    <!-- 進行中の動く吹き出し (アクティブクリップの下に追従表示) -->
-                    {#if isCurrent && clips[currentMergingInfo.clipIndex]}
-                      {@const activeClip = clips[currentMergingInfo.clipIndex]}
-                      <div
-                        class="clip-bubble-popup"
-                        style={`left: ${currentMergingInfo.percent}%;`}
-                      >
-                        <div class="bubble-content shadow-glow">
-                          <div class="bubble-stage paintball-font">
-                            {getStageDisplayName(activeClip.stage_name)}
+                            <span
+                              class="block-judgement paintball-font"
+                              class:judgement-win={clip.judgement === 'WIN'}
+                              class:judgement-lose={clip.judgement === 'LOSE'}
+                            >
+                              {clip.judgement}
+                            </span>
                           </div>
-                          <div class="bubble-stats">
-                            <span class="stat-kills">{activeClip.kill}K</span>
-                            <span class="stat-div">/</span>
-                            <span class="stat-deaths">{activeClip.death}D</span>
-                            <span class="stat-div">/</span>
-                            <span class="stat-special">{activeClip.special}S</span>
-                          </div>
-                          {#if activeClip.gold_medals > 0 || activeClip.silver_medals > 0}
-                            <div class="bubble-medals">
-                              {#if activeClip.gold_medals > 0}
-                                <span>🥇×{activeClip.gold_medals}</span>
-                              {/if}
-                              {#if activeClip.silver_medals > 0}
-                                <span>🥈×{activeClip.silver_medals}</span>
-                              {/if}
-                            </div>
+
+                          <!-- 結合完了時の光のライン演出 -->
+                          {#if isCurrent && isMerged && clipIdx < clips.length - 1}
+                            <div class="merge-flash-line"></div>
                           {/if}
                         </div>
-                        <div class="bubble-arrow"></div>
-                      </div>
-                    {/if}
+                      {/each}
+
+                      <!-- 再生ヘッド -->
+                      {#if isCurrent && visibleMergeProgressSeconds > 0}
+                        {@const playheadMin = Math.floor(visibleMergeProgressSeconds / 60)}
+                        {@const playheadSec = Math.floor(visibleMergeProgressSeconds % 60)}
+                        <div
+                          class="timeline-playhead"
+                          style={`left: ${currentMergingInfo.percent}%;`}
+                        >
+                          <div class="playhead-line"></div>
+                          <div class="playhead-badge">
+                            {String(playheadMin).padStart(2, '0')}:{String(playheadSec).padStart(
+                              2,
+                              '0'
+                            )}
+                          </div>
+                        </div>
+                      {/if}
+
+                      <!-- 進行中の動く吹き出し (アクティブクリップの下に追従表示) -->
+                      {#if isCurrent && clips[currentMergingInfo.clipIndex] && currentStep !== 'decorating'}
+                        {@const activeClip = clips[currentMergingInfo.clipIndex]}
+                        <div
+                          class="clip-bubble-popup"
+                          style={`left: ${currentMergingInfo.percent}%;`}
+                        >
+                          <div class="bubble-content shadow-glow">
+                            <div class="bubble-stage paintball-font">
+                              {getStageDisplayName(activeClip.stage_name)}
+                            </div>
+                            <div class="bubble-stats">
+                              <span class="stat-kills">{activeClip.kill}K</span>
+                              <span class="stat-div">/</span>
+                              <span class="stat-deaths">{activeClip.death}D</span>
+                              <span class="stat-div">/</span>
+                              <span class="stat-special">{activeClip.special}S</span>
+                            </div>
+                            {#if activeClip.gold_medals > 0 || activeClip.silver_medals > 0}
+                              <div class="bubble-medals">
+                                {#if activeClip.gold_medals > 0}
+                                  <span>🥇×{activeClip.gold_medals}</span>
+                                {/if}
+                                {#if activeClip.silver_medals > 0}
+                                  <span>🥈×{activeClip.silver_medals}</span>
+                                {/if}
+                              </div>
+                            {/if}
+                          </div>
+                          <div class="bubble-arrow"></div>
+                        </div>
+                      {/if}
+                    </div>
                   </div>
                 </div>
-              </div>
-            {/each}
+              {/each}
+            </div>
           </div>
         </div>
       </section>
@@ -1637,6 +1711,7 @@
       <!-- 2. 右側：アップロード待機エリア -->
       <section
         class="wf-panel platform-panel"
+        class:empty-rail={completedVideos.length === 0 && !uploadStageExpanded}
         class:responsive-stage-active={responsiveStage === 'waiting'}
         aria-label="2. 待機"
         aria-current={responsiveStage === 'waiting' ? 'step' : undefined}
@@ -1823,6 +1898,9 @@
         </label>
         {#if optionErrorMessage}
           <span class="option-error" role="alert">{optionErrorMessage}</span>
+        {/if}
+        {#if editTask?.notice}
+          <p class="edit-notice" role="status">{editTask.notice}</p>
         {/if}
       </div>
 
@@ -2065,16 +2143,39 @@
   .assembly-monitor {
     flex: 1;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     padding: 0.75rem;
-    gap: 0.5rem;
+    gap: 0.75rem;
     min-height: 0;
     border-radius: 8px;
     background: rgba(6, 8, 15, 0.4);
   }
 
+  .assembly-stage {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  /* 下の一覧を押し出さないよう、映像は残った高さに収まる幅にする */
+  .video-slot {
+    flex: 1 1 0;
+    min-height: 0;
+    container-type: size;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+
+  .multi-timeline-area.hidden {
+    display: none;
+  }
+
   .video-preview-window {
-    width: 100%;
+    width: min(100cqw, 100cqh * 16 / 9);
     aspect-ratio: 16 / 9;
     position: relative;
     background: #000;
@@ -2191,32 +2292,18 @@
   }
 
   /* マッチ・ルール表示（動画枠外・直上・左揃え） */
-  .common-metadata-overlay {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.85rem;
-    font-weight: 800;
-    color: rgba(255, 255, 255, 0.55);
-    padding-left: 0.25rem;
-    margin-bottom: 2px;
-    align-self: flex-start;
+  .edit-notice {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    color: var(--theme-status-warning);
   }
 
-  .common-metadata-overlay .meta-value {
-    color: #2ff6e3;
-    text-shadow: 0 0 6px rgba(47, 246, 227, 0.4);
-  }
-
-  .common-metadata-overlay .meta-separator {
-    color: rgba(255, 255, 255, 0.15);
-    margin: 0 0.25rem;
-  }
-
-  /* --- マルチシークバーエリア --- */
   .multi-timeline-area {
-    flex: 1;
-    overflow: visible;
+    flex: 0 0 auto;
+    max-height: clamp(10rem, 24vh, 17rem);
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     gap: 1rem;
@@ -2651,6 +2738,30 @@
     flex-shrink: 0;
   }
 
+  .platform-panel.empty-rail {
+    width: 4.5rem;
+    padding: 0.75rem 0.35rem;
+  }
+
+  .platform-panel.empty-rail .platform-container {
+    padding: 0.25rem;
+  }
+
+  .platform-panel.empty-rail .platform-empty-slot {
+    padding: 0.5rem 0.1rem;
+  }
+
+  .platform-panel.empty-rail .stage-title {
+    flex-direction: column;
+    font-size: 0.7rem;
+    white-space: normal;
+  }
+
+  .platform-panel.empty-rail .panel-title-group {
+    flex-direction: column;
+    width: 100%;
+  }
+
   .wf-pipeline.upload-stage-expanded .platform-panel {
     width: clamp(300px, 30vw, 460px);
     flex: 1 1 300px;
@@ -3021,6 +3132,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    flex-wrap: wrap;
     min-width: 0;
   }
 
@@ -3359,6 +3471,37 @@
     .option-error {
       white-space: normal;
       overflow: visible;
+    }
+  }
+
+  /* 狭い画面では縦に並べ、映像は横幅いっぱいにする */
+  @media (max-width: 56.25rem) {
+    .assembly-monitor {
+      flex-direction: column;
+    }
+
+    .assembly-stage {
+      flex: none;
+    }
+
+    .video-slot {
+      flex: none;
+      display: block;
+      container-type: normal;
+    }
+
+    .video-preview-window {
+      width: 100%;
+    }
+
+    .platform-panel.empty-rail {
+      width: 100%;
+      padding: 0.75rem;
+    }
+
+    .platform-panel.empty-rail .stage-title,
+    .platform-panel.empty-rail .panel-title-group {
+      flex-direction: row;
     }
   }
 </style>

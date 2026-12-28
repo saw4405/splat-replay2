@@ -41,6 +41,7 @@ export interface TaskState {
   activeIndex: number | null;
   errorMessage: string | null;
   successMessage: string | null;
+  notice: string | null;
   lastUpdated: number;
   startedAt: number | null;
   progressPercent: number | null;
@@ -65,6 +66,7 @@ const taskLabels: Record<string, string> = {
 const defaultTaskSteps: Record<string, Array<{ key: string; label: string }>> = {
   auto_edit: [
     { key: 'edit_group', label: 'グループ編集' },
+    { key: 'decorate', label: '演出' },
     { key: 'concat', label: '動画結合' },
     { key: 'subtitle', label: '字幕編集' },
     { key: 'metadata', label: 'メタデータ編集' },
@@ -295,6 +297,7 @@ export class ProgressStateMachine {
       activeIndex: createdItems.length > 0 ? 0 : null,
       errorMessage: null,
       successMessage: event.message ?? null,
+      notice: null,
       lastUpdated: Date.now(),
       startedAt: Date.now(),
       progressPercent: event.progress_percent ?? null,
@@ -457,6 +460,7 @@ export class ProgressStateMachine {
     this._updateTask(taskId, event.task_name ?? undefined, (draft) => {
       const success = event.success !== false;
       draft.status = success ? 'succeeded' : 'failed';
+      draft.notice = event.notice ?? null;
       draft.completed =
         typeof event.completed === 'number' && Number.isFinite(event.completed)
           ? Math.max(0, event.completed)
@@ -684,6 +688,7 @@ export class ProgressStateMachine {
       activeIndex: null,
       errorMessage: null,
       successMessage: null,
+      notice: null,
       lastUpdated: Date.now(),
       startedAt: null,
       progressPercent: null,

@@ -438,6 +438,135 @@ describe('ProgressDialog', () => {
       }
     );
 
+    it('演出を付けている間は何試合目かを、終わった後は付けられなかった試合を表示する', async () => {
+      mockIdleStatusResponse();
+      render(ProgressDialog, { props: { isOpen: true } });
+      emitProgressEvent({ kind: 'start', total: 1, completed: 0, items: ['テスト動画'] });
+      emitProgressEvent({
+        kind: 'item_stage',
+        item_index: 0,
+        item_key: 'decorate',
+        item_label: '演出',
+        message: '3 / 17試合',
+      });
+
+      expect(await screen.findByText('演出 3 / 17試合')).toBeInTheDocument();
+
+      emitProgressEvent({
+        kind: 'item_stage',
+        item_index: 0,
+        item_key: 'concat',
+        item_label: '動画結合',
+        message: '結合中',
+      });
+      await vi.waitFor(() => {
+        expect(screen.queryByText(/^演出 /)).not.toBeInTheDocument();
+      });
+
+      emitProgressEvent({
+        kind: 'finish',
+        success: true,
+        notice: '演出を付けられなかった試合: 20261216_213446_Xマッチ',
+      });
+      expect(
+        await screen.findByText('演出を付けられなかった試合: 20261216_213446_Xマッチ')
+      ).toBeInTheDocument();
+    });
+
+    it('演出の状況が読めると演出カードと塗り替えを出し、状況が消えても次の工程まで画面を保つ', async () => {
+      const match = {
+        video_id: 'recorded/a.mkv',
+        status: 'active',
+        phase: 'drawing',
+        done: 1,
+        total: 4,
+        frames: [{ number: 30, seconds: 0.5, ready: true }],
+        cards: [{ kind: 'finish', label: '勝ち！', count: 1, frame: 30 }],
+      };
+      let active = true;
+      fetchMock.mockImplementation((input: RequestInfo | URL) =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify(
+              String(input) === '/api/progress/decoration' && active
+                ? {
+                    active: true,
+                    token: 't',
+                    stage: 'matches',
+                    current: 0,
+                    paused: false,
+                    thumbnail_steps: 0,
+                    matches: [match],
+                  }
+                : { active: false, state: 'idle' }
+            ),
+            { status: 200 }
+          )
+        )
+      );
+      render(ProgressDialog, { props: { isOpen: true } });
+      emitProgressEvent({
+        kind: 'start',
+        total: 1,
+        completed: 0,
+        items: ['テスト動画'],
+        clips: [
+          {
+            group_index: 0,
+            date_label: '12/13 21時～',
+            match_name: 'Xマッチ',
+            rule_name: 'ガチアサリ',
+            video_assets: [
+              {
+                video_id: 'recorded/a.mkv',
+                duration_seconds: 300,
+                judgement: 'WIN',
+                stage_name: 'マサバ海峡大橋',
+                kill: 13,
+                death: 1,
+                special: 5,
+                gold_medals: 3,
+                silver_medals: 0,
+                rate: null,
+              },
+            ],
+          },
+        ],
+      });
+      emitProgressEvent({
+        kind: 'item_stage',
+        item_index: 0,
+        item_key: 'decorate',
+        item_label: '演出',
+        message: '1 / 1試合',
+      });
+
+      expect(await screen.findByAltText('勝ち！の場面')).toHaveAttribute(
+        'src',
+        '/api/progress/decoration/t/matches/0/decorated/30'
+      );
+      expect(screen.getByRole('progressbar', { name: '演出の描画' })).toHaveAttribute(
+        'aria-valuenow',
+        '25'
+      );
+      expect(screen.getByTestId('decoration-stage')).toBeInTheDocument();
+
+      active = false;
+      emitProgressEvent({
+        kind: 'item_stage',
+        item_index: 0,
+        item_key: 'concat',
+        item_label: '動画結合',
+        message: '結合中',
+        progress_percent: 40,
+      });
+
+      await vi.waitFor(() => {
+        expect(screen.queryByTestId('decoration-stage')).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole('list', { name: '試合の成績' })).toHaveTextContent('13K / 1D / 5S');
+    });
+
     it('デコード成功通知前はメイン画像を切り替えず通知後にObject URLを表示する', async () => {
       mockIdleStatusResponse();
       render(ProgressDialog, { props: { isOpen: true } });
@@ -958,6 +1087,7 @@ describe('ProgressDialog', () => {
                 date_label: '06/27 00:00～',
                 match_name: 'Xマッチ',
                 rule_name: 'ガチエリア',
+                thumbnail_filename: '20260627_00_Xマッチ_ガチエリア_0123456789ab.png',
                 video_assets: [
                   {
                     video_id: 'recorded/sample.mkv',
