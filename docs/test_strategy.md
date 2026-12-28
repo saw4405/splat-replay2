@@ -241,7 +241,7 @@ Workflow:
 - [動画リプレイ入力による E2E 回帰テスト](./e2e_replay_test.md)
 - `AGENTS.md`
 - `frontend/AGENTS.md`
-- `.codex/skills/test-ops/SKILL.md`
+- `.agents/skills/test-ops/SKILL.md`
 - `Taskfile.yml`
 - `backend/pyproject.toml`
 - `frontend/package.json`

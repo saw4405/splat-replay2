@@ -12,7 +12,7 @@ description: このリポジトリで、1.2.3 形式の入力から GitHub Relea
 
 ## Workflow
 
-1. `python3 .codex/skills/create-github-release/scripts/create_github_release.py prepare [version]` を実行する。
+1. `python3 .agents/skills/create-github-release/scripts/create_github_release.py prepare [version]` を実行する。
    - 入力が `v1.2.3` のように `v` 付きだった場合は、想定入力は `1.2.3` であることを明示し、微修正案として「内部入力は `1.2.3` に正規化し、実際のタグ名とリリース名は `v1.2.3` にする」と提案して、実行前にユーザー確認を取る。
    - version を省略した場合は、前回リリースを基準に patch / minor / major 候補を確認する。
 2. 返却された `commits` と `changed_files` を読み、エージェントがリリースノート本文を作成する。
@@ -22,7 +22,7 @@ description: このリポジトリで、1.2.3 形式の入力から GitHub Relea
    - 互換性破壊、移行、再設定、運用変更などユーザー対応が必要なら major を推奨する。
 4. ユーザーへ、候補バージョン、推奨バージョン、予定タグ名、予定リリース名、`draft` / `prerelease` 判定、本文、build / zip 添付予定を提示する。
 5. ユーザーの明示的な許可が出るまで、`execute` を実行しない。
-6. 許可後に `python3 .codex/skills/create-github-release/scripts/create_github_release.py execute <version> --notes-file <path>` を実行する。
+6. 許可後に `python3 .agents/skills/create-github-release/scripts/create_github_release.py execute <version> --notes-file <path>` を実行する。
 
 ## Notes Policy
 

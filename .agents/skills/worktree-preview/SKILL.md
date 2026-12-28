@@ -35,7 +35,7 @@ description: 複数の機能ブランチを統合した動作確認用の worktr
    新規作成または作り直しの場合だけ、setup script を実行する。
 
 ```bash
-bash .codex/skills/worktree-setup/scripts/setup_worktree.sh \
+bash .agents/skills/worktree-setup/scripts/setup_worktree.sh \
   --branch preview/integration \
   --base main
 ```

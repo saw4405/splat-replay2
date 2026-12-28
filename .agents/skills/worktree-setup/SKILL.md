@@ -52,7 +52,7 @@ description: 対応内容からブランチ名を提案し、別ワークツリ�
 ## 実行
 
 ```bash
-bash .codex/skills/worktree-setup/scripts/setup_worktree.sh \
+bash .agents/skills/worktree-setup/scripts/setup_worktree.sh \
   --branch <branch-name> \
   --base <base-ref>
 ```
@@ -61,16 +61,16 @@ bash .codex/skills/worktree-setup/scripts/setup_worktree.sh \
 
 ```bash
 # ヘルプを表示
-bash .codex/skills/worktree-setup/scripts/setup_worktree.sh --help
+bash .agents/skills/worktree-setup/scripts/setup_worktree.sh --help
 
 # セットアップをスキップ
-bash .codex/skills/worktree-setup/scripts/setup_worktree.sh --branch <branch> --skip-install
+bash .agents/skills/worktree-setup/scripts/setup_worktree.sh --branch <branch> --skip-install
 
 # インストール後に checkout 診断も明示したい場合
-bash .codex/skills/worktree-setup/scripts/setup_worktree.sh --branch <branch> --install-cmd "task.exe install && task.exe doctor"
+bash .agents/skills/worktree-setup/scripts/setup_worktree.sh --branch <branch> --install-cmd "task.exe install && task.exe doctor"
 
 # 追加コピーリストを指定
-bash .codex/skills/worktree-setup/scripts/setup_worktree.sh --branch <branch> --copy-list .worktree-copy-paths
+bash .agents/skills/worktree-setup/scripts/setup_worktree.sh --branch <branch> --copy-list .worktree-copy-paths
 ```
 
 ## コピー対象ファイル

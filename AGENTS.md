@@ -16,7 +16,7 @@
 - `frontend/`: Svelte + Vite のフロントエンド。
 - `docs/`: 開発・運用ドキュメント。
 - `.codex/agents/`: プロジェクト固有のカスタムエージェント定義。
-- `.codex/skills/`: repo 固有の反復ワークフロー。
+- `.agents/skills/`: repo 固有の反復ワークフロー（Codex と Claude Code の共通の正本。`.claude/skills` はここへのシンボリックリンク）。
 - `Taskfile.yml`: 主要コマンドの統合窓口。
 
 ## Always-On ルール
@@ -63,7 +63,7 @@
 - 各レイヤの `AGENTS.md`: backend 各層の責務と禁止事項を書く。
 - `frontend/AGENTS.md`: frontend 固有の実装ルールを書く。
 - `docs/test_strategy.md`: テスト選定、意味分類、AI エージェントの完了報告を定義する。
-- `.codex/skills/*`: release 作成、test 選定、worktree 作成などの**反復ワークフロー**を定義する。
+- `.agents/skills/*`: release 作成、test 選定、worktree 作成などの**反復ワークフロー**を定義する。
 - `.codex/agents/*`: プロジェクト固有の専門エージェントの責務と権限を定義する。
 - `docs/architecture/decisions/README.md`: 設計判断の助言・記録・矛盾検出の実行契約を定義する。
 - `docs/architecture/principles/`: 現在有効な設計指針と、その目的・手段の関係を定義する。
