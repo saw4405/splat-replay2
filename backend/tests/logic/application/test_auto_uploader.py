@@ -40,12 +40,11 @@ async def test_reset_cancel_allows_new_execution() -> None:
     uploader._cancelled = True
     uploader.reset_cancel()
 
-    await uploader.execute()
+    uploaded = await uploader.execute()
 
     assert uploader._cancelled is False
-    progress.finish.assert_called_once_with(
-        "auto_upload", True, "自動アップロードを完了しました"
-    )
+    assert uploaded == 0
+    progress.start_task.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -97,8 +96,9 @@ async def test_execute_deletes_edited_video_after_upload_succeeds() -> None:
         progress=cast(ProgressReporter, MagicMock()),
     )
 
-    await uploader.execute()
+    uploaded = await uploader.execute()
 
+    assert uploaded == 1
     repo.delete_edited.assert_called_once_with(video)
 
 
@@ -191,8 +191,9 @@ async def test_execute_keeps_edited_video_when_upload_is_cancelled() -> None:
 
     upload_port.upload.side_effect = cancel_upload
 
-    await uploader.execute()
+    uploaded = await uploader.execute()
 
+    assert uploaded == 0
     repo.delete_edited.assert_not_called()
     progress.finish.assert_called_once_with(
         "auto_upload", False, "自動アップロードをキャンセルしました"
@@ -235,7 +236,8 @@ async def test_cancel_after_upload_success_deletes_only_completed_video() -> (
 
     upload_port.upload.side_effect = complete_then_cancel
 
-    await uploader.execute()
+    uploaded = await uploader.execute()
 
+    assert uploaded == 1
     repo.delete_edited.assert_called_once_with(completed)
     upload_port.upload.assert_called_once()

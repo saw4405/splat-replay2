@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -64,6 +65,7 @@ class _EventBus:
 
 class _Config:
     class _Behavior:
+        manual_editing = False
         edit_after_power_off = True
         sleep_after_upload = False
 
@@ -194,6 +196,26 @@ async def test_power_off_notice_only_when_process_is_not_running(
     assert service.power_off_count == 1
     assert service._scan_generation == 1
     assert not service.is_idle()
+
+
+@pytest.mark.asyncio
+async def test_power_off_does_not_schedule_recordings_saved_for_manual_edit() -> (
+    None
+):
+    path = Path("recorded/manual.mp4")
+    repo = _Repository([str(path)])
+    service = _build_service(repo, _ProcessUseCase(repo))
+    service.timeline_editing = MagicMock(
+        manual_recordings=lambda: {path.resolve()}
+    )
+
+    await service.handle_power_off_detected(
+        SimpleNamespace(payload={"final": True})
+    )
+
+    assert repo.recorded == [str(path)]
+    assert service.is_idle()
+    assert cast(_EventBus, service.event_bus).events == []
 
 
 @pytest.mark.asyncio

@@ -6,8 +6,9 @@ import datetime
 import json
 import os
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -21,7 +22,25 @@ from splat_replay.application.services.editing.auto_editor import (
 from splat_replay.application.services.editing.editing_state import (
     EditingState,
 )
-from splat_replay.domain.models import RecordingMetadata, VideoAsset
+from splat_replay.application.services.editing.video_grouping_service import (
+    VideoGroupingService,
+)
+from splat_replay.domain.models import (
+    BattleResult,
+    Match,
+    RecordingMetadata,
+    Rule,
+    Stage,
+    VideoAsset,
+)
+from splat_replay.domain.config.video_edit import VideoEditSettings
+
+
+def _make_injected_editor() -> AutoEditor:
+    editor = AutoEditor.__new__(AutoEditor)
+    editor.timeline_editing = None
+    editor._cancel_event = Event()
+    return editor
 
 
 class _FakeThumbnailGenerator:
@@ -141,10 +160,20 @@ class _FakeProgress:
         self.advance_calls.append(task_id)
 
     def finish(
-        self, task_id: str, success: bool = True, message: str | None = None
+        self,
+        task_id: str,
+        success: bool = True,
+        message: str | None = None,
+        *,
+        notice: str | None = None,
     ) -> None:
         self.finish_calls.append(
-            {"task_id": task_id, "success": success, "message": message}
+            {
+                "task_id": task_id,
+                "success": success,
+                "message": message,
+                "notice": notice,
+            }
         )
 
 
@@ -155,7 +184,7 @@ async def test_save_thumbnail_embeds_metadata_and_thumbnail_once_with_progress(
     target = tmp_path / "edited.mkv"
     thumbnail = tmp_path / "source.thumb.png"
     metadata = {"title": "title", "description": "description"}
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     video_editor = _FakeVideoEditor()
     repo = _FakeRepo(tmp_path / "edited")
     progress = _FakeProgress()
@@ -249,7 +278,9 @@ async def test_execute_saves_group_without_frame_preview_dependency(
         def list_edited(self) -> list[Path]:
             return []
 
-        def complete_pending_recording_retention(self) -> None:
+        def complete_pending_recording_retention(
+            self, *, excluded: frozenset[Path] = frozenset()
+        ) -> None:
             pass
 
         def save_edited(self, target: Path) -> Path:
@@ -278,7 +309,7 @@ async def test_execute_saves_group_without_frame_preview_dependency(
             return 180.0
 
     progress = _FakeProgress()
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     editor.logger = _Logger()
     editor.config = _Config()
     editor.repo = _Repo()
@@ -317,11 +348,23 @@ async def test_execute_saves_group_without_frame_preview_dependency(
             },
         )
 
-    editor._edit = fake_edit
+    editor._edit = fake_edit  # type: ignore[invalid-assignment]
 
     await editor.execute()
 
     assert editor._cancelled is False
+    # 進捗画面が読むサムネイル名は、書き出す動画の名前とそろえる
+    target = editor._make_filename(
+        cast("list[VideoAsset]", [asset]),
+        datetime.date(2026, 6, 27),
+        datetime.time(0, 0),
+        "Xマッチ",
+        "ガチヤグラ",
+    )
+    [clips] = cast(
+        "list[dict[str, str]]", progress.start_task_calls[0]["clips"]
+    )
+    assert clips["thumbnail_filename"] == f"{target.stem}.png"
     assert any(
         call["task_id"] == "auto_edit"
         and call["item_index"] == 0
@@ -333,21 +376,21 @@ async def test_execute_saves_group_without_frame_preview_dependency(
 
 
 def test_make_filename_is_stable_for_same_inputs(tmp_path: Path) -> None:
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     assets = [
         SimpleNamespace(video=tmp_path / "b.mkv"),
         SimpleNamespace(video=tmp_path / "a.mkv"),
     ]
 
     first = editor._make_filename(
-        assets,
+        cast("list[VideoAsset]", assets),
         datetime.date(2026, 8, 13),
         datetime.time(20, 0),
         "Xマッチ",
         "ガチエリア",
     )
     second = editor._make_filename(
-        list(reversed(assets)),
+        cast("list[VideoAsset]", list(reversed(assets))),
         datetime.date(2026, 8, 13),
         datetime.time(20, 0),
         "Xマッチ",
@@ -363,7 +406,7 @@ def test_make_filename_is_stable_for_same_inputs(tmp_path: Path) -> None:
 async def test_metadata_snapshots_retention_setting_and_switch_exception(
     tmp_path: Path,
 ) -> None:
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     editor._cancelled = False
     editor._keep_recordings_after_edit = False
     editor.logger = MagicMock()
@@ -479,7 +522,9 @@ async def test_committed_manifest_recovers_partial_cleanup_without_reediting(
             return {}
 
     class _Repo:
-        def complete_pending_recording_retention(self) -> None:
+        def complete_pending_recording_retention(
+            self, *, excluded: frozenset[Path] = frozenset()
+        ) -> None:
             pass
 
         def list_recordings(self) -> list[object]:
@@ -502,7 +547,7 @@ async def test_committed_manifest_recovers_partial_cleanup_without_reediting(
                 raise error
             return True
 
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     editor.logger = _Logger()
     editor.config = _Config()
     editor.repo = _Repo()
@@ -549,7 +594,9 @@ async def test_committed_manifest_retains_saved_or_switch_sources(
             self.retained: list[Path] = []
             self.deleted: list[Path] = []
 
-        def complete_pending_recording_retention(self) -> None:
+        def complete_pending_recording_retention(
+            self, *, excluded: frozenset[Path] = frozenset()
+        ) -> None:
             pass
 
         def list_recordings(self) -> list[VideoAsset]:
@@ -579,7 +626,7 @@ async def test_committed_manifest_retains_saved_or_switch_sources(
         def info(self, *args: object, **kwargs: object) -> None:
             _ = args, kwargs
 
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     repo = _Repo()
     editor.logger = _Logger()
     editor.config = _Config()
@@ -605,7 +652,7 @@ async def test_metadata_save_failure_is_reported(tmp_path: Path) -> None:
             _ = target, metadata
             return False
 
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     editor.repo = _Repo()
     target = tmp_path / "edited.mkv"
 
@@ -643,17 +690,23 @@ async def test_committed_edit_cleanup_failure_stops_before_upload(
         ) -> dict[tuple[object, ...], list[object]]:
             return {key: assets}
 
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     editor.logger = _Logger()
     editor.config = _Config()
     editor.grouping = _Grouping()
     editor.progress = _FakeProgress()
     editor._cancelled = False
     editor._state = EditingState()
-    committed = tmp_path / "edited" / editor._make_filename([asset], *key).name
+    committed = (
+        tmp_path
+        / "edited"
+        / editor._make_filename(cast("list[VideoAsset]", [asset]), *key).name
+    )
 
     class _Repo:
-        def complete_pending_recording_retention(self) -> None:
+        def complete_pending_recording_retention(
+            self, *, excluded: frozenset[Path] = frozenset()
+        ) -> None:
             pass
 
         def list_recordings(self) -> list[object]:
@@ -703,7 +756,7 @@ def _build_cancellable_editor(
         "ガチエリア",
     )
 
-    editor = AutoEditor.__new__(AutoEditor)
+    editor = _make_injected_editor()
     editor.logger = MagicMock()
     editor.config = SimpleNamespace(
         get_video_edit_settings=lambda: SimpleNamespace(),
@@ -722,6 +775,70 @@ def _build_cancellable_editor(
     editor._cancelled = False
     editor._state = EditingState()
     return editor, asset, source, edited_dir, key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_in_project", [False, True])
+async def test_edit_upload_reports_no_targets_and_does_not_sleep(
+    tmp_path: Path, already_in_project: bool
+) -> None:
+    from splat_replay.application.use_cases.assets.start_edit_upload import (
+        StartEditUploadUseCase,
+    )
+    from splat_replay.domain.events import (
+        AutoSleepPending,
+        EditUploadCompleted,
+    )
+
+    editor, asset, source, edited_dir, _ = _build_cancellable_editor(tmp_path)
+    editor.repo = MagicMock()
+    editor.repo.list_recordings.return_value = (
+        [asset] if already_in_project else []
+    )
+    editor.repo.list_edited.return_value = []
+    editor.repo.get_edited_dir.return_value = edited_dir
+    editor.grouping = VideoGroupingService(editor.logger)
+    settings = VideoEditSettings()
+    editor.config = SimpleNamespace(
+        get_video_edit_settings=lambda: settings,
+        get_video_storage_settings=lambda: SimpleNamespace(
+            keep_recordings_after_edit=False
+        ),
+    )
+    timeline_editing = MagicMock()
+    timeline_editing.manual_recordings.return_value = (
+        {source} if already_in_project else set()
+    )
+    editor.timeline_editing = timeline_editing
+    uploader = MagicMock(execute=AsyncMock(return_value=0))
+    config = MagicMock()
+    config.get_behavior_settings.return_value.manual_editing = False
+    config.get_behavior_settings.return_value.sleep_after_upload = True
+    event_bus = MagicMock()
+    use_case = StartEditUploadUseCase(
+        editor, uploader, event_bus, config, editor.logger
+    )
+
+    await use_case.execute()
+    await use_case.wait_until_complete()
+
+    assert use_case.get_state() == "failed"
+    uploader.execute.assert_awaited_once()
+    events = [
+        call.args[0] for call in event_bus.publish_domain_event.call_args_list
+    ]
+    assert not any(isinstance(event, AutoSleepPending) for event in events)
+    (completion,) = [
+        event for event in events if isinstance(event, EditUploadCompleted)
+    ]
+    assert completion.success is False
+    assert completion.sleep_after_upload is False
+    assert "動画がありません" in completion.message
+    assert source.exists()
+    editor.repo.delete_recording.assert_not_called()
+    editor.repo.complete_pending_recording_retention.assert_called_once_with(
+        excluded=frozenset({source} if already_in_project else ())
+    )
 
 
 @pytest.mark.asyncio
@@ -763,6 +880,7 @@ async def test_edit_failure_blocks_upload_and_reports_failure(
     uploader = MagicMock(execute=AsyncMock())
     event_bus = MagicMock()
     config = MagicMock()
+    config.get_behavior_settings.return_value.manual_editing = False
     config.get_behavior_settings.return_value.sleep_after_upload = False
     use_case = StartEditUploadUseCase(
         editor, uploader, event_bus, config, MagicMock()
@@ -866,3 +984,31 @@ async def test_cancel_after_commit_finishes_recording_cleanup(
     assert not source.exists()
     repo.delete_recording.assert_called_once_with(source)
     assert editor.get_status()["phase"] == "cancelled"
+
+
+def test_matches_are_joined_in_the_order_they_were_played() -> None:
+    """録画フォルダの並びは、macOS では時刻順とは限らない。"""
+    result = BattleResult(
+        match=Match.X,
+        rule=Rule.SPLAT_ZONES,
+        stage=Stage.UMAMI_RUINS,
+        kill=1,
+        death=0,
+        special=0,
+    )
+    assets = [
+        VideoAsset(
+            Path(f"{minute}.mkv"),
+            metadata=RecordingMetadata(
+                started_at=datetime.datetime(2026, 12, 27, 21, minute),
+                result=result,
+            ),
+        )
+        for minute in (20, 0, 10)
+    ]
+
+    (group,) = (
+        VideoGroupingService(MagicMock()).group_by_timeslot(assets).values()
+    )
+
+    assert [asset.video.stem for asset in group] == ["0", "10", "20"]

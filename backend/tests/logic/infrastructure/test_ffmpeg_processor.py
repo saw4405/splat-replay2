@@ -36,7 +36,9 @@ async def test_merge_failure_explains_cause_and_keeps_source(
     output.write_bytes(b"partial")
     result = CompletedProcess(["ffmpeg"], 228, "", stderr)
 
-    with patch.object(processor, "_run_text", AsyncMock(return_value=result)):
+    with patch.object(
+        processor, "_run_with_progress", AsyncMock(return_value=result)
+    ):
         with pytest.raises(RuntimeError, match=expected) as error:
             await processor.merge([source], output)
 

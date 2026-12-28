@@ -159,6 +159,88 @@ def test_macos_camera_permission_delegate_keeps_other_requests_prompted(
 
 
 @pytest.mark.parametrize(
+    ("multiple", "directories", "response", "expected"),
+    [
+        (False, False, 1, ["file:///tmp/video.mp4"]),
+        (True, False, 1, ["file:///tmp/image.png", "file:///tmp/audio.wav"]),
+        (True, True, 1, ["file:///tmp/assets/"]),
+        (False, False, 0, None),
+    ],
+)
+def test_macos_file_panel_returns_urls_or_cancellation_once(
+    monkeypatch: pytest.MonkeyPatch,
+    multiple: bool,
+    directories: bool,
+    response: int,
+    expected: list[str] | None,
+) -> None:
+    panel = Mock()
+    panel.runModal.return_value = response
+    panel.URLs.return_value = expected
+    browser_view = SimpleNamespace(BrowserDelegate=type("Delegate", (), {}))
+    cocoa = SimpleNamespace(
+        BrowserView=browser_view,
+        AppKit=SimpleNamespace(
+            NSModalResponseOK=1,
+            NSOpenPanel=SimpleNamespace(openPanel=lambda: panel),
+        ),
+    )
+    monkeypatch.setattr(webview_app.sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "webview.platforms.cocoa", cocoa)
+    monkeypatch.setitem(sys.modules, "WebKit", SimpleNamespace())
+    _install_macos_camera_permission_delegate("http://127.0.0.1:8000", Mock())
+    parameters = SimpleNamespace(
+        allowsMultipleSelection=lambda: multiple,
+        allowsDirectories=lambda: directories,
+    )
+    handler = Mock()
+
+    browser_view.BrowserDelegate().webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(
+        object(), parameters, object(), handler
+    )
+
+    panel.setCanChooseFiles_.assert_called_once_with(not directories)
+    panel.setCanChooseDirectories_.assert_called_once_with(directories)
+    panel.setAllowsMultipleSelection_.assert_called_once_with(multiple)
+    handler.assert_called_once_with(expected)
+
+
+@pytest.mark.parametrize("failure", ["panel", "handler"])
+def test_macos_file_panel_contains_exceptions_at_native_boundary(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    panel = Mock()
+    panel.runModal.return_value = 0
+    if failure == "panel":
+        panel.runModal.side_effect = RuntimeError("panel failed")
+    handler = Mock()
+    if failure == "handler":
+        handler.side_effect = RuntimeError("callback failed")
+    browser_view = SimpleNamespace(BrowserDelegate=type("Delegate", (), {}))
+    cocoa = SimpleNamespace(
+        BrowserView=browser_view,
+        AppKit=SimpleNamespace(
+            NSModalResponseOK=1,
+            NSOpenPanel=SimpleNamespace(openPanel=lambda: panel),
+        ),
+    )
+    monkeypatch.setattr(webview_app.sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "webview.platforms.cocoa", cocoa)
+    monkeypatch.setitem(sys.modules, "WebKit", SimpleNamespace())
+    _install_macos_camera_permission_delegate("http://127.0.0.1:8000", Mock())
+    parameters = SimpleNamespace(
+        allowsMultipleSelection=lambda: False,
+        allowsDirectories=lambda: False,
+    )
+
+    browser_view.BrowserDelegate().webView_runOpenPanelWithParameters_initiatedByFrame_completionHandler_(
+        object(), parameters, object(), handler
+    )
+
+    handler.assert_called_once_with(None)
+
+
+@pytest.mark.parametrize(
     (
         "has_window",
         "should_close",

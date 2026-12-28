@@ -59,6 +59,8 @@ class StartEditUploadUseCase:
         Raises:
             RuntimeError: 既に実行中の場合
         """
+        if self.manual_editing():
+            raise RuntimeError("手動編集モードでは自動処理を開始できません")
         if self.maintenance:
             raise RuntimeError(
                 "更新のため、新しい編集・アップロードは開始できません"
@@ -78,6 +80,9 @@ class StartEditUploadUseCase:
         self._task = asyncio.create_task(self._run_edit_upload(trigger))
         self._logger.info("編集・アップロード処理を開始しました")
 
+    def manual_editing(self) -> bool:
+        return self._config.get_behavior_settings().manual_editing
+
     def is_running(self) -> bool:
         """編集・アップロードが実行中かどうかを返す。"""
         return self._task is not None and not self._task.done()
@@ -95,9 +100,12 @@ class StartEditUploadUseCase:
             if self._cancel_requested:
                 self._publish_cancelled(trigger)
                 return
-            await self._uploader.execute()
+            uploaded = await self._uploader.execute()
             if self._cancel_requested:
                 self._publish_cancelled(trigger)
+                return
+            if uploaded == 0:
+                self._publish_no_targets(trigger)
                 return
             self._state = "succeeded"
             self._message = "編集・アップロード処理が完了しました"
@@ -133,6 +141,21 @@ class StartEditUploadUseCase:
             )
         )
         self._schedule_auto_sleep(trigger)
+
+    def _publish_no_targets(self, trigger: EditUploadTrigger) -> None:
+        """処理対象がないことを、スリープを予約せずに通知する。"""
+        message = "処理対象の動画がありません。"
+        self._state = "failed"
+        self._message = message
+        self._logger.info(message)
+        self._event_bus.publish_domain_event(
+            EditUploadCompleted(
+                success=False,
+                message=message,
+                sleep_after_upload=False,
+                trigger=trigger,
+            )
+        )
 
     def cancel(self) -> None:
         """実行中の編集・アップロード処理をキャンセル。"""
@@ -173,6 +196,10 @@ class StartEditUploadUseCase:
 
     def update_sleep_after_upload(self, enabled: bool) -> None:
         """今回の処理に限ったスリープ設定を更新する。"""
+        if self.manual_editing():
+            raise RuntimeError(
+                "手動編集モードではスリープ設定を変更できません"
+            )
         if self._state == "idle":
             raise RuntimeError(
                 "編集・アップロードが実行されていないため変更できません"
@@ -191,6 +218,8 @@ class StartEditUploadUseCase:
 
     def get_sleep_after_upload_effective(self) -> bool:
         """今回の処理で有効なスリープ設定を返す。"""
+        if self.manual_editing():
+            return False
         _, effective, _ = self._resolve_sleep_after_upload_state()
         return effective
 

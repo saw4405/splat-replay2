@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections.abc import Collection
 from typing import Callable, Optional, Protocol
 
 from splat_replay.application.interfaces.data import FileStats
@@ -51,10 +52,16 @@ class VideoEditorPort(Protocol):
         clips: list[Path],
         output: Path,
         *,
+        metadata: dict[str, str] | None = None,
+        thumbnail: bytes | None = None,
+        disposable: Collection[Path] = (),
         on_progress: Optional[Callable[[float, Optional[str]], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Path:
-        """Merge multiple video clips into one."""
+        """動画をつなぎ、題名などとサムネイルも同じ1回の書き出しで入れる。
+
+        disposable に挙げた clips は、読み終えたものから消して容量を空ける。
+        """
         ...
 
     async def cut_segment(
@@ -208,7 +215,9 @@ class VideoAssetRepositoryPort(Protocol):
         """保管先へ元録画と関連ファイルを移す。"""
         ...
 
-    def complete_pending_recording_retention(self) -> None:
+    def complete_pending_recording_retention(
+        self, *, excluded: frozenset[Path] = frozenset()
+    ) -> None:
         """中断した元録画の保持処理を再開する。"""
         ...
 

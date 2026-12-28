@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 from fastapi import status
@@ -518,3 +519,101 @@ class TestSettingsPersistence:
 
         # 更新していないため、セクション構造は維持される
         assert "sections" in get_response_after.json()
+
+
+def test_manual_edit_mode_blocks_automatic_processing_and_keeps_preferences(
+    client: TestClient,
+) -> None:
+    from splat_replay.application.services.process.auto_process_service import (
+        AutoProcessService,
+    )
+
+    assert client.get("/api/process/mode").json() == {
+        "manual_editing": False,
+        "mode_locked": False,
+    }
+
+    with (
+        patch.object(
+            AutoProcessService, "cancel_pending_process", autospec=True
+        ) as cancel_process,
+        patch.object(
+            AutoProcessService, "cancel_pending_sleep", autospec=True
+        ) as cancel_sleep,
+    ):
+        response = client.put(
+            "/api/settings",
+            json={
+                "sections": [
+                    {
+                        "id": "behavior",
+                        "values": {
+                            "manual_editing": True,
+                            "edit_after_power_off": False,
+                            "sleep_after_upload": True,
+                        },
+                    }
+                ]
+            },
+        )
+    cancel_process.assert_called_once()
+    cancel_sleep.assert_called_once()
+    assert response.status_code == 200
+    assert client.get("/api/process/mode").json() == {
+        "manual_editing": True,
+        "mode_locked": False,
+    }
+    for endpoint in (
+        "/api/process/start",
+        "/api/process/edit-upload",
+        "/api/process/edit-upload?auto=true",
+        "/api/process/sleep/start",
+    ):
+        assert client.post(endpoint).status_code == 409
+
+    response = client.put(
+        "/api/settings",
+        json={
+            "sections": [
+                {"id": "behavior", "values": {"manual_editing": False}}
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert client.get("/api/process/mode").json()["manual_editing"] is False
+    behavior = next(
+        section
+        for section in client.get("/api/settings").json()["sections"]
+        if section["id"] == "behavior"
+    )
+    fields = {field["id"]: field["value"] for field in behavior["fields"]}
+    assert fields["edit_after_power_off"] is False
+    assert fields["sleep_after_upload"] is True
+
+
+@pytest.mark.parametrize("busy_operation", ["automatic", "workspace"])
+def test_edit_mode_cannot_change_during_processing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, busy_operation: str
+) -> None:
+    from splat_replay.application.services.editing.editing_projects import (
+        EditingProjectsService,
+    )
+    from splat_replay.application.use_cases.assets.start_edit_upload import (
+        StartEditUploadUseCase,
+    )
+
+    if busy_operation == "automatic":
+        monkeypatch.setattr(
+            StartEditUploadUseCase, "is_running", lambda self: True
+        )
+    else:
+        monkeypatch.setattr(
+            EditingProjectsService, "workspace_busy", lambda self: True
+        )
+    locked_mode = {"manual_editing": False, "mode_locked": True}
+    assert client.get("/api/process/mode").json() == locked_mode
+    request = {
+        "sections": [{"id": "behavior", "values": {"manual_editing": True}}]
+    }
+    assert client.put("/api/settings", json=request).status_code == 409
+    assert client.get("/api/process/mode").json() == locked_mode

@@ -4,6 +4,12 @@ from pydantic import BaseModel, Field
 class BehaviorSettings(BaseModel):
     """動作"""
 
+    manual_editing: bool = Field(
+        default=False,
+        title="手動で編集する",
+        user_editable=True,
+        display_level="basic",
+    )
     edit_after_power_off: bool = Field(
         default=True,
         title="電源オフ後に編集開始する",

@@ -10,6 +10,9 @@ from typing import Any, AsyncGenerator, Dict, Literal
 from splat_replay.application.interfaces.thumbnail_design import (
     ThumbnailAssetsPort,
 )
+from splat_replay.application.services.editing.decoration_board import (
+    DecorationBoard,
+)
 from splat_replay.application.services.editing.thumbnail_design_service import (
     ThumbnailDesignService,
 )
@@ -96,6 +99,9 @@ from splat_replay.infrastructure.adapters.capture.imported_video_frame_reader im
 from splat_replay.infrastructure.di import configure_container, resolve
 from splat_replay.infrastructure.repositories.imported_video_repo import (
     FileImportedVideoRepository,
+)
+from splat_replay.application.services.editing.editing_projects import (
+    EditingProjectsService,
 )
 from splat_replay.infrastructure.di.runtime_profile import (
     resolve_runtime_profile,
@@ -303,6 +309,7 @@ def build_web_api_server(container: punq.Container) -> WebAPIServer:
         base_dir=base_dir,
         assets_dir=ASSETS_DIR,
         imported_video_service=imported_video_service,
+        editing_projects_service=resolve(container, EditingProjectsService),
         # Assets Use Cases
         list_recorded_videos_uc=list_recorded_videos_uc,
         delete_recorded_video_uc=delete_recorded_video_uc,
@@ -319,6 +326,7 @@ def build_web_api_server(container: punq.Container) -> WebAPIServer:
         # Speech test
         speech_test_fn=speech_test_fn,
     )
+    server.decoration_board = resolve(container, DecorationBoard)
     server.thumbnail_design_service = ThumbnailDesignService(
         resolve(container, ThumbnailAssetsPort),
         ThumbnailGenerator(

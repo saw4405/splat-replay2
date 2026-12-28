@@ -40,6 +40,8 @@ class ProgressEvent:
     item_label: Optional[str] = None
     progress_percent: Optional[float] = None
     clips: Optional[List[dict[str, object]]] = None
+    # 完了後に利用者へ伝えること
+    notice: Optional[str] = None
 
 
 class ProgressListener(Protocol):
@@ -141,7 +143,12 @@ class ProgressReporter:
         )
 
     def finish(
-        self, task_id: str, success: bool = True, message: str | None = None
+        self,
+        task_id: str,
+        success: bool = True,
+        message: str | None = None,
+        *,
+        notice: str | None = None,
     ) -> None:
         self._emit(
             ProgressEvent(
@@ -152,6 +159,7 @@ class ProgressReporter:
                 completed=self._completed.get(task_id),
                 success=success,
                 message=message,
+                notice=notice,
             )
         )
 
@@ -276,15 +284,21 @@ def build_progress_payload(event: ProgressEvent) -> dict[str, object]:
         "item_label": event.item_label,
         "progress_percent": event.progress_percent,
         "clips": event.clips,
+        "notice": event.notice,
     }
 
 
 class ProgressEventStore:
-    """進捗イベントを保持して再送できるようにするインメモリストア。"""
+    """進捗イベントを保持して再送できるようにするインメモリストア。
+
+    読み出し位置はイベントの通し番号で表す。古いものを捨てても、接続中の
+    画面に新しい通知が届き続ける。
+    """
 
     def __init__(self, max_events: int = 500) -> None:
         self._max_events = max_events
-        self._events: list[dict[str, object]] = []
+        self._events: list[tuple[int, dict[str, object]]] = []
+        self._last_seq = 0
         self._active_tasks: set[str] = set()
         self._lock = threading.Lock()
 
@@ -306,31 +320,60 @@ class ProgressEventStore:
             elif kind == "finish":
                 if task_id:
                     self._active_tasks.discard(task_id)
-            self._events.append(dict(payload))
-            if len(self._events) > self._max_events:
-                overflow = len(self._events) - self._max_events
-                if overflow > 0:
-                    del self._events[:overflow]
+            self._last_seq += 1
+            self._events.append((self._last_seq, dict(payload)))
+            while len(self._events) > self._max_events:
+                del self._events[self._discardable()]
+
+    def _discardable(self) -> int:
+        """捨ててよいイベントの位置。
+
+        後の通知で上書きされた進み具合から捨てる。画面を開き直したときに
+        一覧を作れるよう、タスクの開始は残す。
+        """
+        newer: set[tuple[object, ...]] = set()
+        superseded: int | None = None
+        for i in range(len(self._events) - 1, -1, -1):
+            payload = self._events[i][1]
+            if payload.get("progress_percent") is None:
+                continue
+            key = tuple(
+                payload.get(name)
+                for name in ("task_id", "kind", "item_index", "item_key")
+            )
+            if key in newer:
+                superseded = i
+            newer.add(key)
+        if superseded is not None:
+            return superseded
+        return next(
+            (
+                i
+                for i, (_, payload) in enumerate(self._events)
+                if payload.get("kind") != "start"
+            ),
+            0,
+        )
 
     def snapshot(self) -> list[dict[str, object]]:
         """現在の進捗イベント履歴を返す。"""
         with self._lock:
-            return list(self._events)
+            return [payload for _, payload in self._events]
 
     def read_since(self, cursor: int) -> tuple[list[dict[str, object]], int]:
-        """指定位置からの進捗イベントを返す。
+        """指定位置より後の進捗イベントを返す。
 
         Args:
-            cursor: 前回取得した位置
+            cursor: 前回取得した位置。最初は0
 
         Returns:
             (新規イベント一覧, 次回のcursor)
         """
         with self._lock:
-            total = len(self._events)
-            if cursor < 0 or cursor > total:
+            if cursor < 0 or cursor > self._last_seq:
                 cursor = 0
-            return list(self._events[cursor:]), total
+            events = [payload for seq, payload in self._events if seq > cursor]
+            return events, self._last_seq
 
     async def start_listening(self, event_bus: EventBusPort) -> None:
         """イベントバスから進捗イベントを購読して保存する。"""

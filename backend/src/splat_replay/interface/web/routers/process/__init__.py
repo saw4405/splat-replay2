@@ -6,6 +6,13 @@ from splat_replay.interface.web.server import WebAPIServer
 def create_process_router(server: WebAPIServer) -> APIRouter:
     router = APIRouter(prefix="/api/process", tags=["process"])
 
+    @router.get("/mode")
+    async def get_edit_mode() -> dict[str, bool]:
+        return {
+            "manual_editing": server.start_edit_upload_uc.manual_editing(),
+            "mode_locked": server.edit_mode_locked(),
+        }
+
     @router.post("/start")
     async def start_auto_process() -> dict[str, str]:
         """自動処理を開始する。"""

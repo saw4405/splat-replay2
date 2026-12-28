@@ -79,6 +79,7 @@ class RecordedVideoDTO:
     duration_seconds: float | None
     size_bytes: int | None
     switch_capture_elapsed_seconds: list[float] = field(default_factory=list)
+    eligible_for_auto_processing: bool = True
 
 
 @dataclass(frozen=True)

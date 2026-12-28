@@ -192,6 +192,9 @@ class RecordedAssetRepository:
         """
         video = video.resolve()
         if video.exists():
+            self._file_ops.discard_pending_retention(
+                video, self.settings.retained_recorded_dir
+            )
             video.unlink(missing_ok=True)
 
         self._file_ops.delete_related_files(video)
@@ -213,12 +216,15 @@ class RecordedAssetRepository:
         self._event_publisher.publish_recorded_deleted(video.resolve())
         return target
 
-    def complete_pending_retention(self) -> None:
+    def complete_pending_retention(
+        self, *, excluded: frozenset[Path] = frozenset()
+    ) -> None:
         """元録画の保持途中に残った移動記録を再開する。"""
         for video in self._file_ops.list_pending_retention(
             self.settings.recorded_dir
         ):
-            self.retain_recording(video)
+            if video.resolve() not in excluded:
+                self.retain_recording(video)
 
     def get_subtitle(self, video: Path) -> str | None:
         """字幕を取得する。

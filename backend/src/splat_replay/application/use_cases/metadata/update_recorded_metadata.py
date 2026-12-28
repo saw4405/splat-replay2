@@ -33,6 +33,9 @@ from splat_replay.domain.models import (
 )
 
 if TYPE_CHECKING:
+    from splat_replay.application.interfaces.editing_timeline import (
+        RecordedTimelineEditing,
+    )
     from splat_replay.application.interfaces import (
         LoggerPort,
         VideoAssetRepositoryPort,
@@ -55,12 +58,14 @@ class UpdateRecordedMetadataUseCase:
         base_dir: Path,
         video_editor: VideoEditorPort,
         battle_history_service: BattleHistoryService,
+        timeline_editing: RecordedTimelineEditing | None = None,
     ) -> None:
         self._repository = repository
         self._logger = logger
         self._base_dir = base_dir
         self._video_editor = video_editor
         self._battle_history_service = battle_history_service
+        self._timeline_editing = timeline_editing
 
     async def execute(
         self, video_id: str, patch: RecordingMetadataPatchDTO
@@ -101,6 +106,11 @@ class UpdateRecordedMetadataUseCase:
         )
         self._logger.info(f"録画メタデータを更新しました: {video_path}")
 
+        manually_selected = (
+            self._timeline_editing.manual_recordings()
+            if self._timeline_editing is not None
+            else set()
+        )
         return await build_recorded_video_dto(
             video_path=video_path,
             metadata=updated_metadata,
@@ -108,6 +118,8 @@ class UpdateRecordedMetadataUseCase:
             repository=self._repository,
             video_editor=self._video_editor,
             logger=self._logger,
+            eligible_for_auto_processing=video_path.resolve()
+            not in manually_selected,
         )
 
     def _apply_updates(

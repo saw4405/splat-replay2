@@ -37,4 +37,5 @@ def to_recorded_video_item(dto: RecordedVideoDTO) -> RecordedVideoItem:
         has_thumbnail=dto.has_thumbnail,
         duration_seconds=dto.duration_seconds,
         size_bytes=dto.size_bytes,
+        eligible_for_auto_processing=dto.eligible_for_auto_processing,
     )

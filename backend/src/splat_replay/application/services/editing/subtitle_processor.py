@@ -19,6 +19,10 @@ from splat_replay.application.interfaces.common import (
     LoggerPort,
 )
 from splat_replay.application.interfaces.data import SpeechSynthesisRequest
+from splat_replay.application.dto.subtitle import SubtitleBlockDTO
+from splat_replay.application.services.common.subtitle_converter import (
+    SubtitleConverter,
+)
 from splat_replay.application.interfaces.image import SubtitleEditorPort
 from splat_replay.application.interfaces.audio import TextToSpeechPort
 from splat_replay.application.interfaces.video import (
@@ -26,6 +30,22 @@ from splat_replay.application.interfaces.video import (
     VideoEditorPort,
 )
 from splat_replay.domain.models import VideoAsset
+from splat_replay.domain.models.editing_timeline import Timeline
+
+
+def timeline_srt(timeline: Timeline) -> str:
+    cues = sorted(timeline.captions, key=lambda cue: cue.start_frame)
+    return SubtitleConverter.to_srt(
+        [
+            SubtitleBlockDTO(
+                index,
+                cue.start_frame / timeline.fps,
+                cue.end_frame / timeline.fps,
+                cue.text,
+            )
+            for index, cue in enumerate(cues, 1)
+        ]
+    )
 
 
 class SubtitleProcessor:
@@ -55,6 +75,7 @@ class SubtitleProcessor:
         target: Path,
         group: List[VideoAsset],
         *,
+        read_aloud: bool = True,
         cancel_check: Callable[[], bool] | None = None,
     ) -> None:
         """字幕を作成し、音声読み上げを動画に埋め込む。"""
@@ -64,7 +85,31 @@ class SubtitleProcessor:
             target, group, cancel_check=cancel_check
         )
         self._raise_if_cancelled(cancel_check)
-        if combined_srt:
+        if combined_srt and read_aloud:
+            await self._embed_subtitle_speech(
+                target, combined_srt, cancel_check=cancel_check
+            )
+
+    async def embed_timeline_captions(
+        self,
+        target: Path,
+        timeline: Timeline,
+        *,
+        write_sidecar: bool = True,
+        read_aloud: bool = True,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> None:
+        """最終タイムラインの位置を読み上げと字幕の両方で使う。"""
+        if not timeline.captions:
+            return
+        self.settings = self.config.get_video_edit_settings()
+        self._raise_if_cancelled(cancel_check)
+        combined_srt = timeline_srt(timeline)
+        if write_sidecar:
+            await asyncio.to_thread(
+                self.repo.save_edited_subtitle, target, combined_srt
+            )
+        if read_aloud:
             await self._embed_subtitle_speech(
                 target, combined_srt, cancel_check=cancel_check
             )

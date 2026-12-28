@@ -126,6 +126,44 @@ def test_update_sections_persists_remote_access_enabled(
     assert settings.remote_access.enabled is True
 
 
+def test_match_decoration_is_off_by_default_and_hidden_without_assets(
+    tmp_path: Path,
+) -> None:
+    settings_path = tmp_path / "settings.toml"
+
+    def shown(available: bool) -> dict[str, object] | None:
+        repository = TomlSettingsRepository(
+            settings_path=settings_path,
+            decoration_available=lambda: available,
+        )
+        sections = repository.fetch_sections()
+        edit = next(s for s in sections if s["id"] == "video_edit")
+        return next(
+            (
+                dict(field)
+                for field in edit["fields"]
+                if field["id"] == "decorate_matches"
+            ),
+            None,
+        )
+
+    field = shown(True)
+    assert field is not None
+    assert (field["type"], field["value"], field["display_level"]) == (
+        "boolean",
+        False,
+        "advanced",
+    )
+    assert shown(False) is None
+
+    TomlSettingsRepository(settings_path=settings_path).update_sections(
+        [{"id": "video_edit", "values": {"decorate_matches": True}}]
+    )
+
+    saved = shown(True)
+    assert saved is not None and saved["value"] is True
+
+
 def test_fetch_webview_render_mode_avoids_device_enumeration(
     tmp_path: Path,
 ) -> None:

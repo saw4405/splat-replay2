@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from string import Formatter
 from typing import Any, List, Literal, Tuple, cast
 
@@ -66,6 +67,8 @@ class TitleDescriptionGenerator:
         assets: List[VideoAsset],
         day: datetime.date,
         time_slot: datetime.time,
+        *,
+        chapter_starts: dict[Path, float] | None = None,
     ) -> Tuple[str, str]:
         """タイトルと説明を生成する。
 
@@ -87,7 +90,9 @@ class TitleDescriptionGenerator:
             return await self._generate_salmon(assets)
 
         # バトルの場合
-        return await self._generate_battle(assets, day, time_slot, first)
+        return await self._generate_battle(
+            assets, day, time_slot, first, chapter_starts
+        )
 
     async def _generate_salmon(
         self, assets: List[VideoAsset]
@@ -119,6 +124,7 @@ class TitleDescriptionGenerator:
         day: datetime.date,
         time_slot: datetime.time,
         first: BattleResult | SalmonResult | None,
+        chapter_starts: dict[Path, float] | None = None,
     ) -> Tuple[str, str]:
         """バトル用のタイトルと説明を生成する。"""
         win = 0
@@ -127,7 +133,16 @@ class TitleDescriptionGenerator:
         elapsed = 0.0
         last_rate: RateBase | None = None
 
+        if (
+            assets
+            and chapter_starts is not None
+            and chapter_starts[assets[0].video] >= 1
+        ):
+            chapters = f"{self._format_seconds(0)} 動画開始\n"
+
         for asset in assets:
+            if chapter_starts is not None:
+                elapsed = chapter_starts[asset.video]
             # レート変更があればチャプターに追加
             if (
                 asset.metadata
@@ -177,6 +192,8 @@ class TitleDescriptionGenerator:
                 }
                 chapters += f"{self._format_seconds(elapsed)} {self.settings.chapter_template.format(**tokens) if self.settings.chapter_template else ''}\n"
 
+            if chapter_starts is not None:
+                continue
             # 動画の長さを累積
             video_length = await self.video_editor.get_video_length(
                 asset.video

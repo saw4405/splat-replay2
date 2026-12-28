@@ -209,8 +209,66 @@ class SubtitleSpeechSettings(BaseModel):
     )
 
 
+class EditSequenceItem(BaseModel):
+    """プリセット内の素材と、その直前に入るトランジション。"""
+
+    visual_asset_id: str | None = None
+    audio_asset_id: str | None = None
+    duration_seconds: float | None = Field(default=None, gt=0, le=3600)
+    visual_volume: float = Field(default=1, ge=0, le=4)
+    audio_volume: float = Field(default=1, ge=0, le=4)
+    transition: (
+        Literal["dissolve", "fade", "wipe_left", "wipe_right"] | None
+    ) = None
+    transition_seconds: float = Field(default=0.5, gt=0, le=10)
+
+    class Config:
+        extra = "forbid"
+        allow_inf_nan = False
+
+
+class EditCompositionSettings(BaseModel):
+    """新しい編集プロジェクトに適用する初期設定。"""
+
+    autosave: bool = True
+    opening: list[EditSequenceItem] = Field(default_factory=list, max_items=30)
+    between_battles: list[EditSequenceItem] = Field(
+        default_factory=list, max_items=30
+    )
+    ending: list[EditSequenceItem] = Field(default_factory=list, max_items=30)
+    death_mode: Literal["keep", "cut", "speed"] = "keep"
+    death_speed: float = Field(default=4, gt=1, le=32)
+
+    @property
+    def uses_composition(self) -> bool:
+        return bool(
+            self.opening
+            or self.between_battles
+            or self.ending
+            or self.death_mode != "keep"
+        )
+
+    class Config:
+        extra = "forbid"
+        allow_inf_nan = False
+
+
 class VideoEditSettings(BaseModel):
     """動画編集"""
+
+    composition: EditCompositionSettings = Field(
+        default_factory=EditCompositionSettings,
+        title="動画の構成",
+        description="専用ダイアログで編集します",
+        user_editable=True,
+    )
+
+    decorate_matches: bool = Field(
+        default=False,
+        title="試合に演出を付ける",
+        description="実況・字幕・カウントのグラフなどを試合の映像に重ねます",
+        user_editable=True,
+    )
 
     thumbnail_design: ThumbnailDesign | None = Field(
         default=None,

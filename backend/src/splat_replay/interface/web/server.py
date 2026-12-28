@@ -27,6 +27,9 @@ from splat_replay.application.services.playback.video_preview import (
 from splat_replay.application.services.imported_video_service import (
     ImportedVideoService,
 )
+from splat_replay.application.services.editing.editing_projects import (
+    EditingProjectsService,
+)
 from splat_replay.application.services.common.settings_service import (
     SettingsService,
 )
@@ -57,6 +60,9 @@ from splat_replay.interface.web.error_handler import WebErrorHandler
 from structlog.stdlib import BoundLogger
 
 
+from splat_replay.application.services.editing.decoration_board import (
+    DecorationBoard,
+)
 from splat_replay.application.services.editing.thumbnail_design_service import (
     ThumbnailDesignService,
 )
@@ -72,6 +78,7 @@ class WebAPIServer:
     """
 
     thumbnail_design_service: ThumbnailDesignService | None = None
+    decoration_board: DecorationBoard | None = None
     weapon_names: tuple[str, ...] = ()
     settings_service: SettingsService
     setup_service: SetupService
@@ -97,6 +104,7 @@ class WebAPIServer:
     base_dir: Path
     assets_dir: Path
     imported_video_service: ImportedVideoService
+    editing_projects_service: EditingProjectsService | None
 
     # Assets Use Cases
     list_recorded_videos_uc: ListRecordedVideosUseCase
@@ -165,6 +173,7 @@ class WebAPIServer:
         speech_test_fn: Optional[
             Callable[..., AsyncGenerator[Dict[str, Any], None]]
         ] = None,
+        editing_projects_service: EditingProjectsService | None = None,
     ) -> None:
         """初期化。
 
@@ -225,6 +234,7 @@ class WebAPIServer:
         self.base_dir = base_dir
         self.assets_dir = assets_dir
         self.imported_video_service = imported_video_service
+        self.editing_projects_service = editing_projects_service
 
         # Assets Use Cases
         self.list_recorded_videos_uc = list_recorded_videos_uc
@@ -248,6 +258,13 @@ class WebAPIServer:
 
         # Speech test
         self.speech_test_fn = speech_test_fn
+
+    def edit_mode_locked(self) -> bool:
+        """自動処理または手動ワークスペースの処理が実行中かを返す。"""
+        workspace = self.editing_projects_service
+        return self.start_edit_upload_uc.is_running() or (
+            workspace is not None and workspace.workspace_busy()
+        )
 
 
 __all__ = ["WebAPIServer"]

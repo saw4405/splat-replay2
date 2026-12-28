@@ -116,9 +116,11 @@ class FileVideoAssetRepository(VideoAssetRepositoryPort):
         """録画ファイルを保持専用フォルダへ移す。"""
         return self._recorded_repo.retain_recording(video)
 
-    def complete_pending_recording_retention(self) -> None:
+    def complete_pending_recording_retention(
+        self, *, excluded: frozenset[Path] = frozenset()
+    ) -> None:
         """中断した元録画の保持処理を再開する。"""
-        self._recorded_repo.complete_pending_retention()
+        self._recorded_repo.complete_pending_retention(excluded=excluded)
 
     def get_subtitle(self, video: Path) -> str | None:
         """録画の字幕を取得する（RecordedAssetRepositoryに委譲）。"""

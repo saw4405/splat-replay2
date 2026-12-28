@@ -20,6 +20,9 @@ from splat_replay.application.interfaces import (
     VideoPreviewError,
     VideoPreviewUnavailableError,
 )
+from splat_replay.application.use_cases.assets.delete_recorded_video import (
+    RecordingInEditingProjectError,
+)
 from splat_replay.interface.web.converters import to_recorded_video_item
 from splat_replay.interface.web.schemas import (
     EditedVideoItem,
@@ -183,6 +186,10 @@ def create_assets_router(server: WebAPIServer) -> APIRouter:
         try:
             await server.delete_recorded_video_uc.execute(video_id)
             return JSONResponse(content={"status": "ok"})
+        except RecordingInEditingProjectError as exc:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
         except FileNotFoundError as exc:
             # 存在しなくても契約上はエンドポイントが存在すればよい
             server.logger.warning(str(exc))

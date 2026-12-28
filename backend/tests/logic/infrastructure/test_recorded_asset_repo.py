@@ -221,9 +221,11 @@ def test_retain_recording_moves_video_and_all_sidecars(tmp_path: Path) -> None:
     assert not list(settings.recorded_dir.glob(".*.retention.json"))
 
 
+@pytest.mark.parametrize("protect_for_manual_edit", [False, True])
 def test_retain_recording_resumes_after_video_move_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    protect_for_manual_edit: bool,
 ) -> None:
     repository, _, settings = _build_repository(tmp_path)
     source = settings.recorded_dir / "capture.mp4"
@@ -252,6 +254,18 @@ def test_retain_recording_resumes_after_video_move_failure(
     assert list(settings.recorded_dir.glob(".*.retention.json"))
 
     monkeypatch.undo()
+    if protect_for_manual_edit:
+        repository.complete_pending_retention(
+            excluded=frozenset({source.resolve()})
+        )
+        assert source.read_bytes() == b"video"
+        assert metadata.read_text(encoding="utf-8") == '{"value":1}'
+        assert repository.delete_recording(source)
+        repository.complete_pending_retention()
+        assert not retained_metadata.exists()
+        assert not list(settings.recorded_dir.glob(".*.retention.json"))
+        return
+
     repository.complete_pending_retention()
 
     retained_video = settings.retained_recorded_dir / source.name

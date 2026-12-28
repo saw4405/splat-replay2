@@ -51,6 +51,7 @@ from splat_replay.infrastructure.repositories import (
 
 @dataclass
 class _BehaviorSettings:
+    manual_editing: bool = False
     edit_after_power_off: bool = True
     sleep_after_upload: bool = False
     record_battle_history: bool = True

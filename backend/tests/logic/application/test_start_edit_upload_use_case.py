@@ -34,6 +34,7 @@ def mock_uploader():
     mock = AsyncMock()
     mock.reset_cancel = MagicMock()
     mock.request_cancel = MagicMock()
+    mock.execute.return_value = 1
     return mock
 
 
@@ -61,9 +62,11 @@ def _count_started_events(mock_event_bus: MagicMock) -> int:
 
 
 @pytest.fixture
-def mock_config():
+def mock_config() -> MagicMock:
     """ConfigPortのモック。"""
-    return MagicMock()
+    config = MagicMock()
+    config.get_behavior_settings.return_value.manual_editing = False
+    return config
 
 
 @pytest.fixture
@@ -251,6 +254,21 @@ class TestStartEditUploadTaskExecution:
     """タスク実行のテスト。"""
 
     @pytest.mark.asyncio
+    async def test_cancel_during_upload_takes_priority_over_no_targets(
+        self, use_case: StartEditUploadUseCase, mock_uploader: AsyncMock
+    ) -> None:
+        async def cancel_upload() -> int:
+            use_case.cancel()
+            return 0
+
+        mock_uploader.execute.side_effect = cancel_upload
+
+        await use_case.execute()
+        await use_case.wait_until_complete()
+
+        assert use_case.get_state() == "cancelled"
+
+    @pytest.mark.asyncio
     async def test_editor_and_uploader_called_in_order(
         self, use_case, mock_editor, mock_uploader
     ):
@@ -260,8 +278,9 @@ class TestStartEditUploadTaskExecution:
         async def track_editor():
             call_order.append("editor")
 
-        async def track_uploader():
+        async def track_uploader() -> int:
             call_order.append("uploader")
+            return 1
 
         mock_editor.execute.side_effect = track_editor
         mock_uploader.execute.side_effect = track_uploader

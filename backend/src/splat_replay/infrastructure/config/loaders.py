@@ -11,6 +11,7 @@ from typing import (
     Literal,
     Optional,
     Tuple,
+    cast,
     get_args,
     get_origin,
 )
@@ -38,6 +39,10 @@ def load_settings_from_toml(
     if file_existed:
         with resolved_path.open("rb") as f:
             raw = tomllib.load(f)
+
+    composition = raw.get("video_edit", {}).get("composition")
+    if isinstance(composition, dict):
+        cast(dict[str, object], composition).pop("manual", None)
 
     kwargs: Dict[str, Any] = {}
     for section, section_cls in SECTION_CLASSES.items():

@@ -1,6 +1,8 @@
 """Settings repository adapter backed by AppSettings TOML."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, cast
 
@@ -50,7 +52,9 @@ class TomlSettingsRepository(SettingsRepositoryPort):
         device_enumerator: CaptureDeviceEnumeratorPort | None = None,
         microphone_enumerator: MicrophoneEnumeratorPort | None = None,
         thumbnail_assets: ThumbnailAssetsPort | None = None,
+        decoration_available: Callable[[], bool] = lambda: False,
     ) -> None:
+        self._decoration_available = decoration_available
         self._settings_path = settings_path or paths.SETTINGS_FILE
         self._thumbnail_assets = thumbnail_assets or ThumbnailAssets(
             settings_path=self._settings_path
@@ -149,6 +153,14 @@ class TomlSettingsRepository(SettingsRepositoryPort):
         fields: List[SettingFieldData] = []
 
         for field_name, model_field in model_cls.__fields__.items():
+            if section_id == "video_edit" and field_name == "composition":
+                continue  # 専用ダイアログで設定する。
+            if (
+                section_id == "video_edit"
+                and field_name == "decorate_matches"
+                and not self._decoration_available()
+            ):
+                continue  # 素材が無い環境では選べない。
             if section_id == "video_edit" and field_name == "thumbnail_design":
                 design = (
                     getattr(model_value, field_name)

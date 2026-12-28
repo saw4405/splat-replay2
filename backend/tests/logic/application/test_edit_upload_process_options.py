@@ -31,6 +31,7 @@ from splat_replay.domain.events import (
 
 @dataclass
 class _BehaviorSettings:
+    manual_editing: bool = False
     edit_after_power_off: bool = True
     sleep_after_upload: bool = False
     record_battle_history: bool = True
@@ -102,6 +103,8 @@ class _DummyEventBus:
 
 
 class _BlockingEditor:
+    awaiting_manual_edit = False
+
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self.release = asyncio.Event()
@@ -117,12 +120,12 @@ class _BlockingEditor:
         return {"progress": 0}
 
 
-class _NoopUploader:
+class _SuccessfulUploader:
     def reset_cancel(self) -> None:
         pass
 
-    async def execute(self) -> None:
-        return None
+    async def execute(self) -> int:
+        return 1
 
 
 class _PowerSpy:
@@ -145,14 +148,14 @@ def _build_start_use_case(
     *,
     sleep_after_upload: bool,
     editor: _BlockingEditor | None = None,
-    uploader: _NoopUploader | None = None,
+    uploader: _SuccessfulUploader | None = None,
     event_bus: _DummyEventBus | None = None,
 ) -> tuple[StartEditUploadUseCase, _BlockingEditor, _DummyEventBus]:
     editor_instance = editor or _BlockingEditor()
     event_bus_instance = event_bus or _DummyEventBus()
     use_case = StartEditUploadUseCase(
         editor=cast(Any, editor_instance),
-        uploader=cast(Any, uploader or _NoopUploader()),
+        uploader=cast(Any, uploader or _SuccessfulUploader()),
         event_bus=cast(EventBusPort, event_bus_instance),
         config=cast(
             ConfigPort,

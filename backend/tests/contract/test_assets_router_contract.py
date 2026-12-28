@@ -593,6 +593,7 @@ class _MapperContractVideoEditor:
 @pytest.fixture
 def assets_mapper_contract_client(
     tmp_path: Path,
+    request: pytest.FixtureRequest,
 ) -> Iterator[tuple[TestClient, FileVideoAssetRepository]]:
     settings = VideoStorageSettings(base_dir=tmp_path / "videos")
     logger = MagicMock()
@@ -602,6 +603,12 @@ def assets_mapper_contract_client(
         publisher=MagicMock(),
     )
     video_editor = _MapperContractVideoEditor()
+    timeline_editing = MagicMock()
+    timeline_editing.manual_recordings.side_effect = lambda: (
+        {asset.video.resolve() for asset in repository.list_recordings()}
+        if getattr(request, "param", False)
+        else set()
+    )
     server = cast(
         Any,
         SimpleNamespace(
@@ -612,6 +619,7 @@ def assets_mapper_contract_client(
                 logger=logger,
                 base_dir=settings.base_dir,
                 video_editor=cast(VideoEditorPort, video_editor),
+                timeline_editing=timeline_editing,
             ),
             list_edited_videos_uc=ListEditedVideosUseCase(
                 repository=repository,
@@ -631,12 +639,18 @@ def assets_mapper_contract_client(
 class TestAssetsMapperContract:
     """Mapper変換の契約テスト（snake_case ↔ camelCase）。"""
 
+    @pytest.mark.parametrize(
+        ("assets_mapper_contract_client", "expected_eligibility"),
+        [(False, True), (True, False)],
+        indirect=["assets_mapper_contract_client"],
+    )
     def test_recorded_video_snake_case_fields(
         self,
         assets_mapper_contract_client: tuple[
             TestClient, FileVideoAssetRepository
         ],
         tmp_path: Path,
+        expected_eligibility: bool,
     ) -> None:
         """非空の録画済み一覧を実HTTP JSONでsnake_caseに変換する。"""
         client, repository = assets_mapper_contract_client
@@ -677,9 +691,10 @@ class TestAssetsMapperContract:
         assert len(data) == 1
 
         video = data[0]
-        assert video["id"] == asset.video.relative_to(
-            repository.settings.base_dir
-        ).as_posix()
+        assert (
+            video["id"]
+            == asset.video.relative_to(repository.settings.base_dir).as_posix()
+        )
         assert video["path"] == str(asset.video)
         assert video["filename"] == asset.video.name
         assert video["started_at"] == "2026-10-16T12:34:56"
@@ -702,6 +717,7 @@ class TestAssetsMapperContract:
         assert video["has_thumbnail"] is True
         assert video["duration_seconds"] == 123.5
         assert video["size_bytes"] == len(source_bytes)
+        assert video["eligible_for_auto_processing"] is expected_eligibility
         for field, expected_type in {
             "id": str,
             "game_mode": str,

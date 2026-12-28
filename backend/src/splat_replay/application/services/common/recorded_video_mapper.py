@@ -40,6 +40,7 @@ async def build_recorded_video_dto(
     repository: VideoAssetRepositoryPort,
     video_editor: VideoEditorPort,
     logger: LoggerPort,
+    eligible_for_auto_processing: bool = True,
 ) -> RecordedVideoDTO:
     """Build RecordedVideoDTO from a recorded asset."""
     try:
@@ -99,4 +100,5 @@ async def build_recorded_video_dto(
         has_thumbnail=has_thumbnail,
         duration_seconds=duration_seconds,
         size_bytes=file_stats.size_bytes if file_stats else None,
+        eligible_for_auto_processing=eligible_for_auto_processing,
     )

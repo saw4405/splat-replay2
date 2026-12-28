@@ -31,6 +31,12 @@ if __name__ == "__main__" and (
 ):
     multiprocessing.freeze_support()
 
+# 演出の作業プロセス。画面は出さず、1試合分の書き出しだけをして終わる。
+if __name__ == "__main__" and "--decoration-worker" in sys.argv[1:2]:
+    from splat_replay.infrastructure.adapters.decoration import worker
+
+    raise SystemExit(worker.main(sys.argv[2:]))
+
 from splat_replay.infrastructure.config import load_settings_from_toml
 from splat_replay.infrastructure.filesystem import (
     ASSETS_DIR,

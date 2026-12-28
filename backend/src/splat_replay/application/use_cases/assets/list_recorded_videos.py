@@ -12,6 +12,9 @@ from splat_replay.application.services.common.recorded_video_mapper import (
 from splat_replay.domain.models import RecordingMetadata
 
 if TYPE_CHECKING:
+    from splat_replay.application.interfaces.editing_timeline import (
+        RecordedTimelineEditing,
+    )
     from splat_replay.application.interfaces import (
         LoggerPort,
         VideoAssetRepositoryPort,
@@ -33,11 +36,13 @@ class ListRecordedVideosUseCase:
         logger: LoggerPort,
         base_dir: Path,
         video_editor: VideoEditorPort,
+        timeline_editing: RecordedTimelineEditing | None = None,
     ) -> None:
         self._repository = repository
         self._logger = logger
         self._base_dir = base_dir
         self._video_editor = video_editor
+        self._timeline_editing = timeline_editing
 
     async def execute(self) -> list[RecordedVideoDTO]:
         """録画済みビデオ一覧を取得。
@@ -47,6 +52,11 @@ class ListRecordedVideosUseCase:
         """
 
         assets = self._repository.list_recordings()
+        manually_selected = (
+            self._timeline_editing.manual_recordings()
+            if self._timeline_editing is not None
+            else set()
+        )
 
         items: list[RecordedVideoDTO] = []
         for asset in assets:
@@ -71,6 +81,8 @@ class ListRecordedVideosUseCase:
                     repository=self._repository,
                     video_editor=self._video_editor,
                     logger=self._logger,
+                    eligible_for_auto_processing=asset.video.resolve()
+                    not in manually_selected,
                 )
             )
 

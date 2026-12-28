@@ -30,7 +30,9 @@ def _require_binary(name: str) -> str:
     return binary
 
 
-def _make_color_clip(ffmpeg: str, path: Path, color: str) -> None:
+def _make_color_clip(
+    ffmpeg: str, path: Path, color: str, seconds: int = 1
+) -> None:
     subprocess.run(
         [
             ffmpeg,
@@ -40,9 +42,7 @@ def _make_color_clip(ffmpeg: str, path: Path, color: str) -> None:
             "-f",
             "lavfi",
             "-i",
-            f"color=c={color}:s=32x32:r=2:d=1",
-            "-frames:v",
-            "2",
+            f"color=c={color}:s=32x32:r=2:d={seconds}",
             "-c:v",
             "ffv1",
             "-pix_fmt",
@@ -108,6 +108,35 @@ async def test_merge_and_metadata_produce_probeable_video_with_clip_order(
     pixel_offset = (16 * 32 + 16) * 3
     assert red[pixel_offset] > red[pixel_offset + 2]
     assert blue[pixel_offset + 2] > blue[pixel_offset]
+
+
+@pytest.mark.asyncio
+async def test_merge_in_one_pass_removes_only_disposable_clips(
+    tmp_path: Path,
+) -> None:
+    ffmpeg = _require_binary("ffmpeg")
+    clips = [tmp_path / f"{name}.mkv" for name in ("work", "original", "last")]
+    for clip in clips:
+        _make_color_clip(ffmpeg, clip, "red", seconds=3)
+    thumbnail = io.BytesIO()
+    Image.new("RGB", (32, 32), "green").save(thumbnail, "PNG")
+    output = tmp_path / "merged.mkv"
+    processor = FFmpegProcessor(MagicMock())
+
+    await processor.merge(
+        clips,
+        output,
+        metadata={"title": "一度で書き出す"},
+        thumbnail=thumbnail.getvalue(),
+        disposable={clips[0], clips[2]},
+    )
+
+    assert not clips[0].exists()
+    assert clips[1].exists()
+    assert (await processor.get_metadata(output))["title"] == "一度で書き出す"
+    assert await processor.get_thumbnail(output) is not None
+    duration = await processor.get_video_length(output)
+    assert duration is not None and abs(duration - 9.0) < 0.5
 
 
 @pytest.mark.asyncio

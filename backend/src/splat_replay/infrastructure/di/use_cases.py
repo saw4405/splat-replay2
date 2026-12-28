@@ -25,6 +25,9 @@ from splat_replay.application.interfaces import (
 from splat_replay.application.services import BattleHistoryService
 from splat_replay.application.services.common import SubtitleConverter
 from splat_replay.application.services.editing import ThumbnailGenerator
+from splat_replay.application.services.editing.editing_projects import (
+    EditingProjectsService,
+)
 from splat_replay.application.use_cases import AutoUseCase, UploadUseCase
 from splat_replay.application.use_cases.assets import (
     DeleteEditedVideoUseCase,
@@ -65,6 +68,7 @@ def register_app_usecases(container: punq.Container) -> None:
             logger=container.resolve(LoggerPort),
             base_dir=base_dir,
             video_editor=container.resolve(VideoEditorPort),
+            timeline_editing=container.resolve(EditingProjectsService),
         )
 
     def delete_recorded_video_factory() -> DeleteRecordedVideoUseCase:
@@ -72,6 +76,7 @@ def register_app_usecases(container: punq.Container) -> None:
             repository=container.resolve(VideoAssetRepositoryPort),
             logger=container.resolve(LoggerPort),
             base_dir=base_dir,
+            timeline_editing=container.resolve(EditingProjectsService),
         )
 
     def list_edited_videos_factory() -> ListEditedVideosUseCase:
@@ -130,6 +135,7 @@ def register_app_usecases(container: punq.Container) -> None:
             base_dir=base_dir,
             video_editor=container.resolve(VideoEditorPort),
             battle_history_service=container.resolve(BattleHistoryService),
+            timeline_editing=container.resolve(EditingProjectsService),
         )
 
     def get_recorded_subtitle_structured_factory() -> (

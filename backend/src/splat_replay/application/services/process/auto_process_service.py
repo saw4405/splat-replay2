@@ -14,6 +14,9 @@ from splat_replay.application.interfaces import (
     LoggerPort,
     VideoAssetRepositoryPort,
 )
+from splat_replay.application.interfaces.editing_timeline import (
+    RecordedTimelineEditing,
+)
 from splat_replay.application.services.system.power_manager import PowerManager
 from splat_replay.application.use_cases.assets.start_edit_upload import (
     StartEditUploadUseCase,
@@ -49,6 +52,7 @@ class AutoProcessService:
         logger: LoggerPort,
         repo: VideoAssetRepositoryPort,
         sleep_func: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeline_editing: RecordedTimelineEditing | None = None,
     ) -> None:
         self.event_bus = event_bus
         self.start_edit_upload_uc = start_edit_upload_uc
@@ -56,6 +60,7 @@ class AutoProcessService:
         self.config = config
         self.logger = logger
         self.repo = repo
+        self.timeline_editing = timeline_editing
         self._sleep = sleep_func
         self._is_auto_processing = False
         self._auto_sleep_allowed = False
@@ -155,7 +160,7 @@ class AutoProcessService:
         self.power_off_count += 1
 
         settings = self.config.get_behavior_settings()
-        if not settings.edit_after_power_off:
+        if settings.manual_editing or not settings.edit_after_power_off:
             return
 
         if not self._has_pending_assets() and not self._is_auto_processing:
@@ -182,7 +187,7 @@ class AutoProcessService:
         self._request_scan(delay_seconds=timeout_seconds)
 
     def _has_pending_assets(self) -> bool:
-        return bool(self.repo.list_recordings() or self.repo.list_edited())
+        return bool(self._pending_asset_ids())
 
     def is_idle(self) -> bool:
         """猶予中の後処理も含め、実行すべき要求が完了しているか。"""
@@ -193,7 +198,18 @@ class AutoProcessService:
         )
 
     def _pending_asset_ids(self) -> frozenset[str]:
-        recorded = (str(asset.video) for asset in self.repo.list_recordings())
+        if self.config.get_behavior_settings().manual_editing:
+            return frozenset()
+        manually_selected = (
+            self.timeline_editing.manual_recordings()
+            if self.timeline_editing
+            else set()
+        )
+        recorded = (
+            str(asset.video)
+            for asset in self.repo.list_recordings()
+            if asset.video.resolve() not in manually_selected
+        )
         edited = (str(path) for path in self.repo.list_edited())
         return frozenset((*recorded, *edited))
 
@@ -284,6 +300,8 @@ class AutoProcessService:
 
     async def start_auto_process(self) -> None:
         """自動処理を開始する。"""
+        if self.config.get_behavior_settings().manual_editing:
+            raise RuntimeError("手動編集モードでは自動処理を開始できません")
         if self._is_auto_processing:
             raise RuntimeError("自動処理が既に実行中です")
 
@@ -331,6 +349,9 @@ class AutoProcessService:
         if self._is_auto_processing:
             self._is_auto_processing = False
 
+        if self.config.get_behavior_settings().manual_editing:
+            return
+
         if trigger == "manual":
             if self._sleep_cancelled_by_user:
                 # ユーザーがトグルでスリープをキャンセルしたため許可しない
@@ -372,7 +393,10 @@ class AutoProcessService:
 
     def handle_auto_sleep_pending(self, event_obj: object) -> None:
         """自動スリープの開始待ちを受け取ったときの処理。"""
-        if self._sleep_cancelled_by_user:
+        if (
+            self._sleep_cancelled_by_user
+            or self.config.get_behavior_settings().manual_editing
+        ):
             # ユーザーがトグルでスリープをキャンセルしたため許可しない
             self._auto_sleep_allowed = False
             self._pending_sleep_after_upload = None
@@ -443,6 +467,8 @@ class AutoProcessService:
 
     def reactivate_sleep(self) -> None:
         """ユーザー操作によるスリープ再有効化。"""
+        if self.config.get_behavior_settings().manual_editing:
+            return
         self._sleep_cancelled_by_user = False
         # プロセス完了後に再有効化した場合は通知を再送する
         uc_state = self.start_edit_upload_uc.get_state()
@@ -466,6 +492,10 @@ class AutoProcessService:
 
     async def start_auto_sleep(self) -> None:
         """自動スリープを開始する。"""
+        if self.config.get_behavior_settings().manual_editing:
+            raise RuntimeError(
+                "手動編集モードでは自動スリープを開始できません"
+            )
         if self.update_pending:
             return
         if not self._auto_sleep_allowed:
@@ -478,7 +508,12 @@ class AutoProcessService:
         self.logger.info("自動スリープを開始します。")
         self.event_bus.publish_domain_event(AutoSleepStarted())
         # スリープ直前にログが残るよう少し待機
+        generation = self._sleep_generation
         await self._sleep(3)
-        if self.update_pending:
+        if (
+            generation != self._sleep_generation
+            or self.update_pending
+            or self.config.get_behavior_settings().manual_editing
+        ):
             return
         await self.power_manager.sleep(sleep_after_upload=sleep_after_upload)

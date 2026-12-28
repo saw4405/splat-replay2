@@ -96,6 +96,13 @@ CONFIG_DIR = RUNTIME_ROOT / "config"
 OUTPUTS_DIR = RUNTIME_ROOT / "outputs"
 VIDEOS_DIR = RUNTIME_ROOT / "videos"  # 録画/編集済動画のベースディレクトリ
 THUMBNAIL_ASSETS_DIR = _get_thumbnail_assets_dir()
+# 演出の素材。配布できない素材を含むので、同梱される assets には置かない
+DECORATION_ASSETS_DIR = Path(
+    os.getenv(
+        "SPLAT_REPLAY_DECORATION_ASSETS_DIR",
+        str(RUNTIME_ROOT / "decoration-assets"),
+    )
+)
 
 # よく利用する設定ファイル/認証ファイル
 SETTINGS_FILE = Path(

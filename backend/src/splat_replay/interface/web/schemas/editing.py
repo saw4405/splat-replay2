@@ -45,6 +45,7 @@ class RecordedVideoItem(BaseModel):
     has_thumbnail: bool
     duration_seconds: Optional[float] = None
     size_bytes: Optional[int] = None
+    eligible_for_auto_processing: bool = True
 
 
 class EditedVideoItem(BaseModel):

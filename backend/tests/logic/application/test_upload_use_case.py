@@ -81,6 +81,20 @@ class TestUploadUseCaseHappyPath:
         mock_power.sleep.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_manual_mode_skips_automatic_edit_upload_and_sleep(
+        self, use_case, mock_config, mock_editor, mock_uploader, mock_power
+    ):
+        mock_config.get_behavior_settings.return_value = BehaviorSettings(
+            manual_editing=True, sleep_after_upload=True
+        )
+
+        await use_case.execute()
+
+        mock_editor.execute.assert_not_awaited()
+        mock_uploader.execute.assert_not_awaited()
+        mock_power.sleep.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_execute_without_sleep(
         self,
         use_case,

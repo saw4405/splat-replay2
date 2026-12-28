@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from splat_replay.interface.web.routers import (
     create_assets_router,
+    create_decoration_router,
     create_events_router,
     create_file_serving_router,
     create_history_router,
@@ -266,6 +267,8 @@ def create_app(
     events_router = create_events_router(server)
     app.include_router(events_router)
 
+    app.include_router(create_decoration_router(server))
+
     recording_router = create_recording_router(server)
     app.include_router(recording_router)
 
@@ -308,6 +311,14 @@ def create_app(
     app.include_router(
         create_imported_videos_router(server.imported_video_service)
     )
+    if server.editing_projects_service is not None:
+        from splat_replay.interface.web.routers.editing_projects import (
+            create_editing_projects_router,
+        )
+
+        app.include_router(
+            create_editing_projects_router(server.editing_projects_service)
+        )
     app.include_router(create_legal_documents_router(server.project_root))
 
     # === SPA用 Catch-all ルート (最後に定義してAPIルートより優先度を下げる) ===

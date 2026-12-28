@@ -10,6 +10,13 @@ if TYPE_CHECKING:
         LoggerPort,
         VideoAssetRepositoryPort,
     )
+    from splat_replay.application.interfaces.editing_timeline import (
+        RecordedTimelineEditing,
+    )
+
+
+class RecordingInEditingProjectError(RuntimeError):
+    """編集中のプロジェクトが元録画を使用している。"""
 
 
 class DeleteRecordedVideoUseCase:
@@ -25,10 +32,12 @@ class DeleteRecordedVideoUseCase:
         repository: VideoAssetRepositoryPort,
         logger: LoggerPort,
         base_dir: Path,
+        timeline_editing: RecordedTimelineEditing | None = None,
     ) -> None:
         self._repository = repository
         self._logger = logger
         self._base_dir = base_dir
+        self._timeline_editing = timeline_editing
 
     async def execute(self, video_id: str) -> None:
         """録画済みビデオを削除。
@@ -40,6 +49,15 @@ class DeleteRecordedVideoUseCase:
             FileNotFoundError: 指定された動画が存在しない場合
         """
         video_path = self._base_dir / video_id
+
+        if (
+            self._timeline_editing
+            and video_path.resolve()
+            in self._timeline_editing.claimed_recordings()
+        ):
+            raise RecordingInEditingProjectError(
+                "手動編集中の録画は編集画面から削除してください"
+            )
 
         if not video_path.exists():
             self._logger.warning(

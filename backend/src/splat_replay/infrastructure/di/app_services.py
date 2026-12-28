@@ -42,6 +42,13 @@ from splat_replay.application.interfaces import (
     WeaponRecognitionPort,
     XPDetectionDiagnosticsPort,
     RequiredSetupIssueCachePort,
+    PathsPort,
+    ImageSelector,
+    SubtitleEditorPort,
+    TextToSpeechPort,
+    UploadPort,
+    ThumbnailRuleImageResolverPort,
+    VideoEditorPort,
 )
 from splat_replay.application.services import (
     AutoEditor,
@@ -67,6 +74,24 @@ from splat_replay.application.services.checkers import (
     TesseractChecker,
 )
 from splat_replay.application.services.common.queries import AssetQueryService
+from splat_replay.application.services.editing.editing_projects import (
+    EditingProjectsService,
+)
+from splat_replay.application.services.editing.decoration_board import (
+    DecorationBoard,
+)
+from splat_replay.application.services.editing.match_decoration import (
+    MatchDecorationService,
+)
+from splat_replay.application.services.editing.prepare_timeline import (
+    PrepareTimeline,
+)
+from splat_replay.application.services.editing.subtitle_processor import (
+    SubtitleProcessor,
+)
+from splat_replay.application.services.editing.title_description_generator import (
+    TitleDescriptionGenerator,
+)
 from splat_replay.application.services.errors.error_logger import ErrorLogger
 from splat_replay.application.services.process.auto_process_service import (
     AutoProcessService,
@@ -82,9 +107,24 @@ from splat_replay.application.use_cases.auto_recording_use_case import (
 )
 from splat_replay.domain.config import AppSettings
 from splat_replay.domain.services import FrameAnalyzer
-from splat_replay.domain.services.state_machine import StateMachine
+from splat_replay.domain.services.state_machine import (
+    RecordState,
+    StateMachine,
+)
 from splat_replay.infrastructure.adapters.capture.pillarbox_detector import (
     classify_pillarbox_frame,
+)
+from splat_replay.infrastructure.adapters.decoration.decorator import (
+    SubprocessMatchDecorator,
+)
+from splat_replay.infrastructure.adapters.storage.editing_projects import (
+    FileEditingProjectRepository,
+)
+from splat_replay.infrastructure.adapters.video.ffmpeg_waveform import (
+    FfmpegWaveformExtractor,
+)
+from splat_replay.infrastructure.adapters.video.timeline_renderer import (
+    FfmpegTimelineRenderer,
 )
 from splat_replay.infrastructure.adapters.system.ndi_runtime_checker import (
     NDIRuntimeChecker,
@@ -100,9 +140,14 @@ from splat_replay.infrastructure.adapters.system.replay_runtime import (
     ReplaySoftwareChecker,
 )
 from splat_replay.infrastructure.di.runtime_profile import RuntimeProfile
+from splat_replay.infrastructure.filesystem import (
+    DECORATION_ASSETS_DIR,
+    asset,
+)
 from splat_replay.infrastructure.test_input import (
     resolve_configured_test_video,
 )
+from structlog.stdlib import BoundLogger
 
 
 def register_app_services(
@@ -265,16 +310,109 @@ def register_app_services(
         factory=progress_reporter_factory,
     )
 
+    def editing_projects_factory() -> EditingProjectsService:
+        config = container.resolve(ConfigPort)
+        file_system = container.resolve(FileSystemPort)
+        video_editor = container.resolve(VideoEditorPort)
+        logger = container.resolve(LoggerPort)
+        recording_repository = container.resolve(VideoAssetRepositoryPort)
+        root = container.resolve(PathsPort).get_config_dir() / "editing"
+        return EditingProjectsService(
+            config=config,
+            repository=FileEditingProjectRepository(root),
+            prepare_timeline=PrepareTimeline(video_editor, file_system),
+            renderer=FfmpegTimelineRenderer(container.resolve(BoundLogger)),
+            video_editor=video_editor,
+            upload_port=container.resolve(UploadPort),
+            settings_service=container.resolve(SettingsService),
+            recording_repository=recording_repository,
+            subtitle_processor=SubtitleProcessor(
+                logger,
+                config,
+                container.resolve(SubtitleEditorPort),
+                container.resolve(TextToSpeechPort),
+                video_editor,
+                recording_repository,
+                file_system,
+            ),
+            title_generator=TitleDescriptionGenerator(
+                logger, config, video_editor
+            ),
+            video_preview_service=container.resolve(VideoPreviewService),
+            waveform_extractor=FfmpegWaveformExtractor(),
+        )
+
     container.register(
-        AutoEditor,
-        AutoEditor,
-        thumbnail_assets=container.resolve(ThumbnailAssetsPort),
+        EditingProjectsService,
+        factory=editing_projects_factory,
+        scope=punq.Scope.singleton,
     )
+
+    container.register(
+        DecorationBoard, DecorationBoard, scope=punq.Scope.singleton
+    )
+
+    def match_decoration_factory() -> MatchDecorationService:
+        logger = container.resolve(LoggerPort)
+        state_machine = container.resolve(StateMachine)
+        config_dir = container.resolve(PathsPort).get_config_dir()
+        board = container.resolve(DecorationBoard)
+        return MatchDecorationService(
+            SubprocessMatchDecorator(
+                assets_root=DECORATION_ASSETS_DIR,
+                weapons_dir=asset("matching/weapon"),
+                workspace_root=base_dir / "decorating",
+                history_file=config_dir / "decoration_history.json",
+                records_file=config_dir / "decoration_records.json",
+                designs_file=config_dir / "decoration_thumbnails.json",
+                icons_dir=asset("thumbnail"),
+                is_recording=lambda: (
+                    state_machine.state is not RecordState.STOPPED
+                ),
+                logger=logger,
+                observer=board,
+            ),
+            logger,
+            container.resolve(BattleHistoryRepositoryPort),
+            board,
+        )
+
+    container.register(
+        MatchDecorationService,
+        factory=match_decoration_factory,
+        scope=punq.Scope.singleton,
+    )
+
+    def auto_editor_factory() -> AutoEditor:
+        return AutoEditor(
+            repo=container.resolve(VideoAssetRepositoryPort),
+            logger=container.resolve(LoggerPort),
+            config=container.resolve(ConfigPort),
+            paths=container.resolve(PathsPort),
+            video_editor=container.resolve(VideoEditorPort),
+            subtitle_editor=container.resolve(SubtitleEditorPort),
+            image_selector=container.resolve(ImageSelector),
+            text_to_speech=container.resolve(TextToSpeechPort),
+            rule_image_resolver=container.resolve(
+                ThumbnailRuleImageResolverPort
+            ),
+            file_system=container.resolve(FileSystemPort),
+            progress=container.resolve(ProgressReporter),
+            thumbnail_assets=container.resolve(ThumbnailAssetsPort),
+            timeline_editing=container.resolve(EditingProjectsService),
+            match_decoration=container.resolve(MatchDecorationService),
+        )
+
+    container.register(AutoEditor, factory=auto_editor_factory)
     container.register(AutoUploader, AutoUploader)
-    container.register(AutoProcessService, AutoProcessService)
+    container.register(SettingsService, SettingsService)
+    container.register(
+        AutoProcessService,
+        AutoProcessService,
+        timeline_editing=container.resolve(EditingProjectsService),
+    )
     container.register(PowerManager, PowerManager)
     container.register(AssetQueryService, AssetQueryService)
-    container.register(SettingsService, SettingsService)
     container.register(SetupService, SetupService)
     container.register(SystemSetupService, SystemSetupService)
     container.register(ErrorLogger, ErrorLogger)

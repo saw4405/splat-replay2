@@ -67,6 +67,29 @@ class _CocoaWindowInstance(Protocol):
 class _CocoaAppKit(Protocol):
     NSTerminateCancel: int
     NSTerminateNow: int
+    NSModalResponseOK: int
+    NSOpenPanel: type[_CocoaOpenPanel]
+
+
+class _CocoaOpenPanel(Protocol):
+    @classmethod
+    def openPanel(cls) -> _CocoaOpenPanel: ...
+
+    def setCanChooseFiles_(self, enabled: bool) -> None: ...
+
+    def setCanChooseDirectories_(self, enabled: bool) -> None: ...
+
+    def setAllowsMultipleSelection_(self, enabled: bool) -> None: ...
+
+    def runModal(self) -> int: ...
+
+    def URLs(self) -> object: ...
+
+
+class _WebKitOpenPanelParameters(Protocol):
+    def allowsMultipleSelection(self) -> bool: ...
+
+    def allowsDirectories(self) -> bool: ...
 
 
 class _CocoaModule(Protocol):
@@ -112,7 +135,7 @@ def _should_grant_macos_camera_permission(
 def _install_macos_camera_permission_delegate(
     backend_url: str, logger: BoundLogger
 ) -> None:
-    """pywebview Cocoa の delegate に最小範囲の映像許可を追加する。"""
+    """Cocoa delegate に映像許可と公開APIによる素材選択を追加する。"""
     if sys.platform != "darwin":
         return
 
@@ -156,13 +179,49 @@ def _install_macos_camera_permission_delegate(
         "webView_requestMediaCapturePermissionForOrigin_"
         "initiatedByFrame_type_decisionHandler_"
     )
+
+    def request_open_panel(
+        self: object,
+        web_view: object,
+        parameters: _WebKitOpenPanelParameters,
+        frame: object,
+        completion_handler: Callable[[object | None], None],
+    ) -> None:
+        del self, web_view, frame
+        selected_urls: object | None = None
+        try:
+            panel = cocoa.AppKit.NSOpenPanel.openPanel()
+            directories = parameters.allowsDirectories()
+            panel.setCanChooseFiles_(not directories)
+            panel.setCanChooseDirectories_(directories)
+            panel.setAllowsMultipleSelection_(
+                parameters.allowsMultipleSelection()
+            )
+            # acceptの非公開APIとUTType変換を避け、形式は既存の取込APIで検証する。
+            if panel.runModal() == cocoa.AppKit.NSModalResponseOK:
+                selected_urls = panel.URLs()
+        except Exception:
+            logger.exception("macOS の素材選択パネルを開けませんでした")
+        try:
+            completion_handler(selected_urls)
+        except Exception:
+            # ObjC境界へPython例外を漏らさず、完了通知は再送しない。
+            logger.exception("macOS の素材選択結果を返せませんでした")
+
+    open_panel_selector = (
+        "webView_runOpenPanelWithParameters_"
+        "initiatedByFrame_completionHandler_"
+    )
     # WKUIDelegateを再宣言するとPyObjCのblock型情報を失うため、親delegateから継承する。
     camera_permission_delegate = new_class(
         "CameraPermissionBrowserDelegate",
         (parent_delegate,),
         {},
         lambda namespace: namespace.update(
-            {camera_permission_selector: request_camera_permission}
+            {
+                camera_permission_selector: request_camera_permission,
+                open_panel_selector: request_open_panel,
+            }
         ),
     )
 

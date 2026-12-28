@@ -20,6 +20,7 @@ import datetime
 import hashlib
 import json
 from pathlib import Path
+from threading import Event
 from typing import List
 
 from splat_replay.application.interfaces import (
@@ -35,9 +36,15 @@ from splat_replay.application.interfaces import (
     VideoEditorPort,
 )
 from splat_replay.application.services.common.progress import ProgressReporter
+from splat_replay.application.interfaces.editing_timeline import (
+    RecordedTimelineEditing,
+)
 from splat_replay.domain.models import VideoAsset
+from splat_replay.domain.models.editing_timeline import Timeline
 
 from .editing_state import EditingState
+from .match_decoration import DecoratedGroup, MatchDecorationService
+from .prepare_timeline import recording_asset_id
 from .subtitle_processor import SubtitleProcessor
 from .thumbnail_generator import ThumbnailGenerator
 from .title_description_generator import TitleDescriptionGenerator
@@ -59,6 +66,9 @@ _CLEANUP_RETRY_COUNT = 20
 class AutoEditor:
     """録画済み動画の編集を行うサービス（オーケストレーター）。"""
 
+    match_decoration: MatchDecorationService | None = None
+    _decorated: DecoratedGroup | None = None  # 編集中のグループの結果
+
     def __init__(
         self,
         logger: LoggerPort,
@@ -73,6 +83,8 @@ class AutoEditor:
         file_system: FileSystemPort,
         progress: ProgressReporter,
         thumbnail_assets: ThumbnailAssetsPort | None = None,
+        timeline_editing: RecordedTimelineEditing | None = None,
+        match_decoration: MatchDecorationService | None = None,
     ) -> None:
         self.repo = repo
         self.logger = logger
@@ -83,6 +95,12 @@ class AutoEditor:
         self.progress = progress
         self._file_system = file_system
         self._cancelled: bool = False
+        self._cancel_event = Event()
+        self.timeline_editing = timeline_editing
+        self.match_decoration = match_decoration
+        self._decorating_total = 0
+        self._decorating_done = 0
+        self._undecorated: list[str] = []
 
         # Phase 9: 責務を分離したサービスを組み立てる
         self.grouping = VideoGroupingService(logger)
@@ -111,10 +129,19 @@ class AutoEditor:
     def request_cancel(self) -> None:
         """実行中の編集処理へキャンセルを要求する。"""
         self._cancelled = True
+        self._cancel_event.set()
 
     def reset_cancel(self) -> None:
         """新しい実行の開始前にキャンセル状態を初期化する。"""
         self._cancelled = False
+        self._cancel_event.clear()
+
+    def manual_recordings(self) -> set[Path]:
+        return (
+            self.timeline_editing.manual_recordings()
+            if self.timeline_editing
+            else set()
+        )
 
     def _raise_if_cancelled(self) -> None:
         if self._cancelled:
@@ -168,10 +195,17 @@ class AutoEditor:
         self._keep_recordings_after_edit = (
             storage_settings.keep_recordings_after_edit is True
         )
-        self.repo.complete_pending_recording_retention()
+        manually_selected = self.manual_recordings()
+        self.repo.complete_pending_recording_retention(
+            excluded=frozenset(manually_selected)
+        )
         self.logger.info("自動編集を開始します")
         self._state = self._state.with_running("編集処理を開始しています", 0)
-        assets = self.repo.list_recordings()
+        assets = [
+            asset
+            for asset in self.repo.list_recordings()
+            if asset.video.resolve() not in manually_selected
+        ]
         edited, recovered_source_names = await self._recover_committed_inputs(
             assets
         )
@@ -291,10 +325,11 @@ class AutoEditor:
                     "date_label": f"{day.strftime('%m/%d')} {time_slot.strftime('%H:%M')}～",
                     "match_name": match_name,
                     "rule_name": rule_name,
-                    "thumbnail_filename": (
-                        f"{day.strftime('%Y%m%d')}_{time_slot.strftime('%H')}_"
-                        f"{match_name}_{rule_name}.png"
-                    ),
+                    "thumbnail_filename": self._make_filename(
+                        group, day, time_slot, match_name, rule_name
+                    )
+                    .with_suffix(".png")
+                    .name,
                     "video_assets": group_clips,
                 }
             )
@@ -312,6 +347,13 @@ class AutoEditor:
         )
         completed_groups = 0
         failures: list[str] = []
+        self._decorating_done = 0
+        self._decorating_total = sum(
+            len(group)
+            for idx, group in enumerate(groups.values())
+            if idx not in committed_group_indexes
+        )
+        self._undecorated = []
 
         for idx, (key, group) in enumerate(groups.items()):
             if self._cancelled:
@@ -353,6 +395,8 @@ class AutoEditor:
                 self.logger.info("動画編集を開始します", path=str(target))
                 target = self.repo.save_edited(Path(target))
                 committed = True
+                if self._decorated and self.match_decoration:
+                    await self.match_decoration.remember(self._decorated)
                 retained_source_names = set(
                     self._parse_source_recording_names(
                         metadata.get(RETAINED_SOURCE_RECORDINGS_METADATA_KEY)
@@ -412,18 +456,77 @@ class AutoEditor:
                 failures.append(f"{label}: {e}")
                 continue
 
+        notice = self._undecorated_notice()
         if self._cancelled:
             self._mark_cancelled(task_id)
         elif failures:
             message = "自動編集に失敗しました: " + "; ".join(failures)
-            self.progress.finish(task_id, False, message)
+            self.progress.finish(task_id, False, message, notice=notice)
             self._state = self._state.with_failed(message)
             raise RuntimeError(message)
         else:
-            self.progress.finish(task_id, True, "自動編集を完了しました")
+            self.progress.finish(
+                task_id, True, "自動編集を完了しました", notice=notice
+            )
             self._state = self._state.with_succeeded("編集完了")
         self.logger.info("自動編集を完了しました", edited=edited)
         return edited
+
+    async def _decorate(
+        self, idx: int, group: List[VideoAsset]
+    ) -> DecoratedGroup | None:
+        """試合に演出を付ける。設定がオフか、素材が無ければ何もしない。"""
+        service = self.match_decoration
+        if (
+            service is None
+            or not self.settings.decorate_matches
+            or not service.is_available()
+        ):
+            return None
+        total, before = self._decorating_total, self._decorating_done
+
+        def on_match(index: int) -> None:
+            self.progress.item_stage(
+                "auto_edit",
+                idx,
+                "decorate",
+                "演出",
+                message=f"{before + index + 1} / {total}試合",
+            )
+
+        decorated = await service.decorate_group(
+            group,
+            on_match,
+            self._cancel_event,
+            joins_in_place=(
+                not self._uses_composition()
+                and self.settings.volume_multiplier == 1.0
+            ),
+        )
+        self._decorating_done += len(group)
+        self._undecorated += [
+            self._match_label(asset)
+            for asset in group
+            if asset.video in decorated.undecorated
+        ]
+        self._raise_if_cancelled()
+        return decorated
+
+    def _undecorated_notice(self) -> str | None:
+        """演出を付けられなかった試合の案内。無ければ None。"""
+        if not self._undecorated:
+            return None
+        return "演出を付けられなかった試合: " + "、".join(self._undecorated)
+
+    @staticmethod
+    def _match_label(asset: VideoAsset) -> str:
+        """「12/16 21:34 ゴンズイ地区」。分からなければファイル名。"""
+        metadata = asset.metadata
+        if metadata is None or metadata.started_at is None:
+            return asset.video.stem
+        stage = getattr(metadata.result, "stage", None)
+        time = metadata.started_at.strftime("%m/%d %H:%M")
+        return f"{time} {stage.value}" if stage else time
 
     async def _edit(
         self,
@@ -439,49 +542,47 @@ class AutoEditor:
             group, day, time_slot, match_name, rule_name
         )
         task_id = "auto_edit"
-
-        # 動画結合
-        self.progress.item_stage(
-            task_id,
-            idx,
-            "concat",
-            "動画結合",
-            message=f"{len(group)}本の動画を結合",
-        )
-        await self._merge_videos(idx, target, group)
+        timeline: Timeline | None = None
+        metadata: dict[str, str] = {}
+        try:
+            decorated = self._decorated = await self._decorate(idx, group)
+            self._raise_if_cancelled()
+            if self._uses_composition():
+                timeline = await self._render_composition(
+                    idx, target, group, decorated
+                )
+            else:
+                metadata = await self._prepare_metadata(group, day, time_slot)
+                self._retain_undecorated(metadata, group, decorated)
+                await self._write_joined(
+                    idx, target, group, decorated, metadata
+                )
+        finally:
+            if self.match_decoration:
+                await self.match_decoration.discard()
         self._raise_if_cancelled()
+        # 実況の声と重なるので、演出を付けた動画では字幕を読み上げない
+        read_aloud = not (decorated and decorated.sources)
 
-        # 字幕編集
-        self.progress.item_stage(
-            task_id,
-            idx,
-            "subtitle",
-            "字幕編集",
-        )
-        await self.subtitle_processor.create_and_embed(
-            target, group, cancel_check=lambda: self._cancelled
-        )
-        self._raise_if_cancelled()
-
-        # メタデータ編集
-        self.progress.item_stage(
-            task_id,
-            idx,
-            "metadata",
-            "メタデータ編集",
-        )
-        metadata = await self._prepare_metadata(group, day, time_slot)
-        self._raise_if_cancelled()
-
-        # サムネイル編集
-        self.progress.item_stage(
-            task_id,
-            idx,
-            "thumbnail",
-            "サムネイル編集",
-            message="サムネイル画像を生成中",
-        )
-        await self._save_thumbnail(target, group, idx, metadata)
+        if timeline is None:
+            if read_aloud and self.settings.speech.enabled:
+                self._report_stage(idx, "subtitle", "字幕編集")
+            await self.subtitle_processor.create_and_embed(
+                target,
+                group,
+                read_aloud=read_aloud,
+                cancel_check=lambda: self._cancelled,
+            )
+        else:
+            metadata = await self._finish_composition(
+                idx,
+                target,
+                group,
+                decorated,
+                timeline,
+                (day, time_slot),
+                read_aloud=read_aloud,
+            )
         self._raise_if_cancelled()
 
         # 音量調整
@@ -498,6 +599,117 @@ class AutoEditor:
 
         return target, metadata
 
+    async def _finish_composition(
+        self,
+        idx: int,
+        target: Path,
+        group: List[VideoAsset],
+        decorated: DecoratedGroup | None,
+        timeline: Timeline,
+        slot: tuple[datetime.date, datetime.time],
+        *,
+        read_aloud: bool,
+    ) -> dict[str, str]:
+        """構成どおりに書き出した動画へ、字幕・題名・サムネイルを入れる。"""
+        self._report_stage(idx, "subtitle", "字幕編集")
+        await self.subtitle_processor.embed_timeline_captions(
+            target,
+            timeline,
+            read_aloud=read_aloud,
+            cancel_check=lambda: self._cancelled,
+        )
+        self._raise_if_cancelled()
+        self._report_stage(idx, "metadata", "メタデータ編集")
+        first_frames: dict[str, int] = {}
+        for track in timeline.tracks:
+            for clip in sorted(
+                track.clips, key=lambda entry: entry.start_frame
+            ):
+                if clip.asset_id is not None:
+                    first_frames.setdefault(clip.asset_id, clip.start_frame)
+        relevant = sorted(
+            (
+                asset
+                for asset in group
+                if recording_asset_id(asset) in first_frames
+            ),
+            key=lambda asset: first_frames[recording_asset_id(asset)],
+        )
+        metadata = await self._prepare_metadata(
+            relevant,
+            *slot,
+            chapter_starts={
+                asset.video: first_frames[recording_asset_id(asset)]
+                / timeline.fps
+                for asset in relevant
+            },
+        )
+        self._retain_undecorated(metadata, group, decorated)
+        self._raise_if_cancelled()
+        self._report_stage(
+            idx,
+            "thumbnail",
+            "サムネイル編集",
+            message="サムネイル画像を生成中",
+        )
+        await self._save_thumbnail(target, group, idx, metadata)
+        return metadata
+
+    def _report_stage(
+        self, idx: int, key: str, label: str, message: str | None = None
+    ) -> None:
+        self.progress.item_stage("auto_edit", idx, key, label, message=message)
+
+    def _uses_composition(self) -> bool:
+        return bool(
+            self.timeline_editing
+            and self.settings.composition.uses_composition
+        )
+
+    def _retain_undecorated(
+        self,
+        metadata: dict[str, str],
+        group: List[VideoAsset],
+        decorated: DecoratedGroup | None,
+    ) -> None:
+        """演出なしの試合は、後で付け直せるように元録画を残す。"""
+        if not decorated or not decorated.undecorated:
+            return
+        retained = {
+            *self._retained_source_recording_names(group),
+            *(video.name for video in decorated.undecorated),
+        }
+        metadata[RETAINED_SOURCE_RECORDINGS_METADATA_KEY] = json.dumps(
+            sorted(retained), ensure_ascii=False
+        )
+
+    def _report_joining(self, idx: int, count: int) -> None:
+        self.progress.item_stage(
+            "auto_edit",
+            idx,
+            "concat",
+            "動画結合",
+            message=f"{count}本の動画を結合",
+        )
+
+    async def _render_composition(
+        self,
+        idx: int,
+        target: Path,
+        group: List[VideoAsset],
+        decorated: DecoratedGroup | None,
+    ) -> Timeline:
+        """構成の設定どおりに1本へ書き出し、その並びを返す。"""
+        assert self.timeline_editing is not None
+        self._report_joining(idx, len(group))
+        return await self.timeline_editing.render_recorded_group(
+            group,
+            self.settings.composition,
+            target,
+            self._cancel_event,
+            decorated.sources if decorated else {},
+        )
+
     def _make_filename(
         self,
         group: List[VideoAsset],
@@ -508,6 +720,8 @@ class AutoEditor:
     ) -> Path:
         """編集後のファイル名を生成する。"""
         ext = group[0].video.suffix
+        if self._uses_composition():
+            ext = ".mp4"
         source_identity = "\n".join(self._source_recording_names(group))
         source_id = hashlib.sha256(
             source_identity.encode("utf-8")
@@ -636,13 +850,21 @@ class AutoEditor:
             return []
         return decoded
 
-    async def _merge_videos(
-        self, idx: int, target: Path, group: List[VideoAsset]
+    async def _write_joined(
+        self,
+        idx: int,
+        target: Path,
+        group: List[VideoAsset],
+        decorated: DecoratedGroup | None,
+        metadata: dict[str, str],
     ) -> None:
-        """動画を結合する。
+        """動画をつなぎ、題名などとサムネイルも一度に入れる。
 
-        破損した動画ファイルは自動的にスキップされる。
+        破損した動画ファイルは自動的にスキップされる。書き直しを重ねると
+        完成品と同じ大きさの空きが余分に要るので、書き出しは1回にする。
         """
+        thumbnail = await self._create_thumbnail(group)
+        self._report_joining(idx, len(group))
         # 有効な動画ファイルのみをフィルタリング
         valid_videos = []
         for asset in group:
@@ -655,50 +877,79 @@ class AutoEditor:
                     video=str(asset.video),
                 )
                 continue
-            valid_videos.append(asset.video)
+            valid_videos.append(
+                decorated.source_of(asset.video) if decorated else asset.video
+            )
 
         if not valid_videos:
             raise ValueError("No valid video files to merge")
 
-        if len(valid_videos) > 1:
+        # 進捗画面が完成サムネイルを読めるよう、先に置いておく
+        saved_preview = thumbnail is not None and await asyncio.to_thread(
+            self.repo.save_edited_thumbnail,
+            self.repo.get_edited_dir() / target.name,
+            thumbnail,
+        )
+        self._raise_if_cancelled()
+        joined = False
 
-            def on_progress(percent: float, message: str | None) -> None:
+        def on_progress(percent: float, message: str | None) -> None:
+            """1回の書き出しを、前半は結合、後半はサムネイルの進み具合にする。"""
+            nonlocal joined
+            if percent < 50:
                 self.progress.item_stage(
                     "auto_edit",
                     idx,
                     "concat",
                     "動画結合",
                     message=message or f"{len(valid_videos)}本の動画を結合中",
-                    progress_percent=percent,
+                    progress_percent=percent * 2,
                 )
-
-            await self.video_editor.merge(
-                valid_videos,
-                target,
-                on_progress=on_progress,
-                cancel_check=lambda: self._cancelled,
+                return
+            if not joined:
+                joined = True
+                self._report_stage(idx, "subtitle", "字幕編集")
+                self._report_stage(idx, "metadata", "メタデータ編集")
+            self._report_thumbnail(
+                idx,
+                (percent - 50) * 2,
+                "メタデータ・サムネイルを埋め込み中",
             )
-            return
 
-        # 単一ファイルの場合はコピー
-        data = await asyncio.to_thread(
-            self._file_system.read_bytes, valid_videos[0]
+        await self.video_editor.merge(
+            valid_videos,
+            target,
+            metadata=metadata,
+            thumbnail=thumbnail,
+            # 元録画は含めない。演出入りの途中ファイルだけを消してよい
+            disposable=set(decorated.sources.values()) if decorated else (),
+            on_progress=on_progress,
+            cancel_check=lambda: self._cancelled,
         )
-        await asyncio.to_thread(self._file_system.write_bytes, target, data)
-        self._raise_if_cancelled()
+        on_progress(100.0, None)
+        await self._save_metadata_sidecar(target, metadata)
+        if thumbnail is not None and not saved_preview:
+            await asyncio.to_thread(
+                self.repo.save_edited_thumbnail, target, thumbnail
+            )
 
     async def _prepare_metadata(
         self,
         group: List[VideoAsset],
         day: datetime.date,
         time_slot: datetime.time,
+        *,
+        chapter_starts: dict[Path, float] | None = None,
     ) -> dict[str, str]:
         """動画に埋め込むメタデータを作成する。"""
-        title, description = await self.title_generator.generate(
-            group,
-            day,
-            time_slot,
-        )
+        if chapter_starts is None:
+            title, description = await self.title_generator.generate(
+                group, day, time_slot
+            )
+        else:
+            title, description = await self.title_generator.generate(
+                group, day, time_slot, chapter_starts=chapter_starts
+            )
         self._raise_if_cancelled()
         self.logger.info("タイトル編集", title=title)
         self.logger.debug("説明編集", description=description)
@@ -726,10 +977,8 @@ class AutoEditor:
         metadata: dict[str, str],
     ) -> None:
         """サムネイルを作成し、メタデータと一緒に動画へ保存する。"""
-        thumb = await asyncio.to_thread(self.thumbnail_generator.create, group)
-        self._raise_if_cancelled()
-        if not thumb or not self._file_system.is_file(thumb):
-            self.logger.warning("Thumbnail generation failed")
+        thumb_data = await self._create_thumbnail(group)
+        if thumb_data is None:
             await self.video_editor.embed_metadata(
                 target,
                 metadata,
@@ -739,55 +988,61 @@ class AutoEditor:
             await self._save_metadata_sidecar(target, metadata)
             return
 
+        saved_preview = await asyncio.to_thread(
+            self.repo.save_edited_thumbnail,
+            self.repo.get_edited_dir() / target.name,
+            thumb_data,
+        )
+        if saved_preview:
+            self._report_thumbnail(idx, 0.0, None)
+
+        def on_progress(percent: float, message: str | None) -> None:
+            self._report_thumbnail(
+                idx, percent, message or "メタデータ・サムネイルを埋め込み中"
+            )
+
+        await self.video_editor.embed_metadata_and_thumbnail(
+            target,
+            metadata,
+            thumb_data,
+            on_progress=on_progress,
+            cancel_check=lambda: self._cancelled,
+        )
+        self._raise_if_cancelled()
+        await self._save_metadata_sidecar(target, metadata)
+        if not saved_preview:
+            await asyncio.to_thread(
+                self.repo.save_edited_thumbnail, target, thumb_data
+            )
+
+    async def _create_thumbnail(self, group: List[VideoAsset]) -> bytes | None:
+        """サムネイル画像を作る。作れなければ None。"""
+        if self._decorated and self._decorated.thumbnail:
+            return self._decorated.thumbnail.image
+        thumb = await asyncio.to_thread(self.thumbnail_generator.create, group)
+        self._raise_if_cancelled()
+        if not thumb or not self._file_system.is_file(thumb):
+            self.logger.warning("Thumbnail generation failed")
+            return None
         try:
-            # サムネイルをリポジトリ経由で保存
-            thumb_data = await asyncio.to_thread(
-                self._file_system.read_bytes, thumb
-            )
-            self._raise_if_cancelled()
-            edited_thumbnail_target = self.repo.get_edited_dir() / target.name
-            saved_preview_thumbnail = await asyncio.to_thread(
-                self.repo.save_edited_thumbnail,
-                edited_thumbnail_target,
-                thumb_data,
-            )
-            if saved_preview_thumbnail:
-                self.progress.item_stage(
-                    "auto_edit",
-                    idx,
-                    "thumbnail",
-                    "サムネイル編集",
-                    progress_percent=0.0,
-                )
-
-            def on_progress(percent: float, message: str | None) -> None:
-                self.progress.item_stage(
-                    "auto_edit",
-                    idx,
-                    "thumbnail",
-                    "サムネイル編集",
-                    message=message or "メタデータ・サムネイルを埋め込み中",
-                    progress_percent=percent,
-                )
-
-            await self.video_editor.embed_metadata_and_thumbnail(
-                target,
-                metadata,
-                thumb_data,
-                on_progress=on_progress,
-                cancel_check=lambda: self._cancelled,
-            )
-            self._raise_if_cancelled()
-            await self._save_metadata_sidecar(target, metadata)
-            if not saved_preview_thumbnail:
-                await asyncio.to_thread(
-                    self.repo.save_edited_thumbnail, target, thumb_data
-                )
+            return await asyncio.to_thread(self._file_system.read_bytes, thumb)
         finally:
             # 一時ファイルを削除
             await asyncio.to_thread(
                 self._file_system.unlink, thumb, missing_ok=True
             )
+
+    def _report_thumbnail(
+        self, idx: int, percent: float, message: str | None
+    ) -> None:
+        self.progress.item_stage(
+            "auto_edit",
+            idx,
+            "thumbnail",
+            "サムネイル編集",
+            message=message,
+            progress_percent=percent,
+        )
 
     async def _save_metadata_sidecar(
         self, target: Path, metadata: dict[str, str]

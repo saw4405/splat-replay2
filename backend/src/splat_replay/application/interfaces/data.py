@@ -16,6 +16,7 @@ from typing import (
 )
 
 from pydantic import SecretStr
+from splat_replay.domain.config.video_edit import EditCompositionSettings
 
 # Type aliases
 PrivacyStatus = Literal["public", "private", "unlisted"]
@@ -28,6 +29,7 @@ SpeechAudioEncoding = Literal["LINEAR16", "MP3", "OGG_OPUS"]
 class BehaviorSettingsView(Protocol):
     """Behavior settings shape exposed to application use cases."""
 
+    manual_editing: bool
     edit_after_power_off: bool
     sleep_after_upload: bool
     record_battle_history: bool
@@ -72,6 +74,8 @@ class VideoEditSettingsView(Protocol):
     description_template: str
     chapter_template: str
     speech: SpeechSettingsView
+    composition: EditCompositionSettings
+    decorate_matches: bool
 
 
 class VideoStorageSettingsView(Protocol):

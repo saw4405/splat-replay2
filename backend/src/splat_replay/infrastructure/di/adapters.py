@@ -12,6 +12,9 @@ from typing import Optional, cast
 from splat_replay.application.interfaces.thumbnail_design import (
     ThumbnailAssetsPort,
 )
+from splat_replay.infrastructure.adapters.decoration.assets import (
+    DecorationAssets,
+)
 from splat_replay.infrastructure.adapters.image.thumbnail_assets import (
     ThumbnailAssets,
 )
@@ -112,7 +115,10 @@ from splat_replay.infrastructure.adapters.diagnostics import (
 from splat_replay.infrastructure.adapters.upload import NoOpUploadPort
 from splat_replay.infrastructure.config import load_settings_from_toml
 from splat_replay.infrastructure.di.runtime_profile import RuntimeProfile
-from splat_replay.infrastructure.filesystem import paths
+from splat_replay.infrastructure.filesystem import (
+    DECORATION_ASSETS_DIR,
+    paths,
+)
 from splat_replay.infrastructure.runtime import AppRuntime
 from splat_replay.infrastructure.test_input import (
     ConfiguredReplayBootstrapResolver,
@@ -418,6 +424,9 @@ def register_adapters(
             device_enumerator=device_enumerator,
             microphone_enumerator=microphone_enumerator,
             thumbnail_assets=container.resolve(ThumbnailAssetsPort),
+            decoration_available=DecorationAssets(
+                DECORATION_ASSETS_DIR
+            ).is_ready,
         )
 
     container.register(

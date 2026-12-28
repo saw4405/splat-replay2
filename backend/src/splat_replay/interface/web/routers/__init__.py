@@ -1,6 +1,7 @@
 """Web APIルーター群。"""
 
 from .assets import create_assets_router, create_file_serving_router
+from .decoration import create_decoration_router
 from .events import create_events_router
 from .history import create_history_router
 from .imported_videos import create_imported_videos_router
@@ -15,6 +16,7 @@ from .setup import create_setup_router
 
 __all__ = [
     "create_assets_router",
+    "create_decoration_router",
     "create_file_serving_router",
     "create_events_router",
     "create_history_router",

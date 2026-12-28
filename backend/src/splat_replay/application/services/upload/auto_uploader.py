@@ -88,7 +88,8 @@ class AutoUploader:
         )
         self.logger.info("自動アップロードをキャンセルしました")
 
-    async def execute(self) -> None:
+    async def execute(self) -> int:
+        """編集済み動画をアップロードし、成功した件数を返す。"""
         self.logger.info("自動アップロードを開始します")
         self._cached_settings = self.config.get_upload_settings()
         storage_settings = self.config.get_video_storage_settings()
@@ -98,6 +99,8 @@ class AutoUploader:
         self.repo.complete_pending_edited_retention()
 
         videos = self.repo.list_edited()
+        if not videos:
+            return 0
 
         task_id = "auto_upload"
         items: list[str] = []
@@ -109,10 +112,11 @@ class AutoUploader:
         self.progress.start_task(
             task_id, "アップロード準備", len(items), items=items
         )
+        uploaded = 0
         for idx, video in enumerate(videos):
             if self._cancelled:
                 self._finish_cancelled(task_id)
-                return
+                return uploaded
 
             self.logger.info("アップロード中", path=str(video))
 
@@ -120,7 +124,8 @@ class AutoUploader:
                 await self._upload(idx, video)
             except asyncio.CancelledError:
                 self._finish_cancelled(task_id)
-                return
+                return uploaded
+            uploaded += 1
             if self._keep_edited_after_upload:
                 self.progress.item_stage(
                     task_id, idx, "retain", "編集済み動画を保持中"
@@ -138,10 +143,11 @@ class AutoUploader:
             self.progress.advance(task_id)
             if self._cancelled:
                 self._finish_cancelled(task_id)
-                return
+                return uploaded
 
         self.progress.finish(task_id, True, "自動アップロードを完了しました")
         self.logger.info("自動アップロードを完了しました")
+        return uploaded
 
     async def _upload(self, idx: int, path: Path) -> None:
         """動画をアップロードし、動画 ID を返す"""

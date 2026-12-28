@@ -58,12 +58,39 @@ def create_settings_router(server: WebAPIServer) -> APIRouter:
             ),
             None,
         )
+        requested_manual_editing: bool | None = None
+        for section in request.sections:
+            if (
+                section.id != "behavior"
+                or "manual_editing" not in section.values
+            ):
+                continue
+            value = section.values["manual_editing"]
+            if not isinstance(value, bool):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="manual_editing には真偽値を指定してください",
+                )
+            requested_manual_editing = value
+        mode_changed = (
+            requested_manual_editing is not None
+            and requested_manual_editing
+            != server.start_edit_upload_uc.manual_editing()
+        )
+        if mode_changed and server.edit_mode_locked():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="処理の実行中は編集モードを変更できません",
+            )
         updates: List[SectionUpdate] = [
             SectionUpdate(id=section.id, values=section.values)
             for section in request.sections
         ]
         try:
             server.settings_service.update_sections(updates)
+            if mode_changed and requested_manual_editing:
+                server.auto_process_service.cancel_pending_process()
+                server.auto_process_service.cancel_pending_sleep()
             section_ids = {section.id for section in request.sections}
             if "obs" in section_ids:
                 server.recording_preparation_service.reload_obs_settings()

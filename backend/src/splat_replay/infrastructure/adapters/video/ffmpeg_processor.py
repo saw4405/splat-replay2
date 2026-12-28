@@ -11,6 +11,7 @@ import threading
 from asyncio import subprocess as asyncio_subprocess
 from pathlib import Path
 from subprocess import CompletedProcess
+from collections.abc import Collection
 from typing import Callable, Dict, List, Literal, Optional, Sequence
 
 from splat_replay.application.interfaces import (
@@ -24,6 +25,8 @@ from splat_replay.application.interfaces.imported_video import (
 from structlog.stdlib import BoundLogger
 
 
+# 結合で、次の動画をこの秒数だけ書き出したら、前の動画は読み終えたとみなす
+_FINISHED_MARGIN_SECONDS = 1.0
 # 持込動画の解析・切り出しだけで使う。playlist等のdemuxerとネットワークprotocolを許可しない。
 _IMPORTED_VIDEO_DEMUXERS = "mov,matroska,avi"
 _IMPORTED_VIDEO_PROTOCOLS = "file,pipe"
@@ -247,9 +250,13 @@ class FFmpegProcessor(
         input_bytes: bytes | None = None,
         progress_message: str = "動画を結合中",
         named_message_prefix: str | None = "結合中",
+        on_time: Callable[[float], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> CompletedProcess[str]:
-        """FFmpegコマンドを実行し、stderrの出力をリアルタイムにパースして進捗を報告する。"""
+        """FFmpegコマンドを実行し、stderrの出力をリアルタイムにパースして進捗を報告する。
+
+        on_time には書き出した秒数を渡す。実行中のスレッドから呼ぶ。
+        """
         import re
         import subprocess
 
@@ -335,6 +342,8 @@ class FFmpegProcessor(
                                     current_seconds = (
                                         hh * 3600 + mm * 60 + ss + cs
                                     )
+                                    if on_time is not None:
+                                        on_time(current_seconds)
 
                                     percent = min(
                                         100.0,
@@ -629,6 +638,9 @@ class FFmpegProcessor(
         clips: list[Path],
         output: Path,
         *,
+        metadata: Dict[str, str] | None = None,
+        thumbnail: bytes | None = None,
+        disposable: Collection[Path] = (),
         on_progress: Optional[Callable[[float, Optional[str]], None]] = None,
         cancel_check: Callable[[], bool] | None = None,
     ) -> Path:
@@ -645,41 +657,50 @@ class FFmpegProcessor(
             encoding="utf-8",
         )
 
-        command = [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(filelist),
-            "-c",
-            "copy",
-            str(output.resolve()),
-        ]
+        # 読み終えた動画をすぐ消し、短い書き出しでも進み具合を出せるようにする
+        command = ["ffmpeg", "-y", "-stats_period", "0.1"]
+        if len(abs_clips) == 1:
+            command += ["-i", str(abs_clips[0])]
+            streams = ["-map", "0:v", "-map", "0:a?", "-map", "0:s?"]
+        else:
+            command += ["-f", "concat", "-safe", "0", "-i", str(filelist)]
+            streams = ["-map", "0:v:0", "-map", "0:a:0?", "-map", "0:s:0?"]
+        if thumbnail is not None:
+            command += ["-i", "-"]
+            streams += ["-map", "1"]
+        command += streams
+        for key, value in (metadata or {}).items():
+            if value:
+                command += ["-metadata", f"{key}={value}"]
+        command += ["-c", "copy", str(output.resolve())]
 
         try:
-            if on_progress is not None:
-                # 各クリップの動画の長さを事前集計して総秒数を算出
-                total_duration = 0.0
-                for clip in abs_clips:
-                    dur = await self.get_video_length(clip) or 0.0
-                    total_duration += dur
+            # 各クリップの動画の長さを事前集計して総秒数を算出
+            total_duration = 0.0
+            ends: list[tuple[float, Path]] = []
+            removable = {clip.resolve() for clip in disposable}
+            measured = abs_clips if on_progress or disposable else []
+            for clip in measured:
+                total_duration += await self.get_video_length(clip) or 0.0
+                if clip in removable:
+                    ends.append((total_duration, clip))
 
-                result = await self._run_with_progress(
-                    command,
-                    total_duration,
-                    on_progress,
-                    cwd=abs_clips[0].parent,
-                    cancel_check=cancel_check,
-                )
-            else:
-                result = await self._run_text(
-                    command,
-                    cwd=abs_clips[0].parent,
-                    cancel_check=cancel_check,
-                )
+            def remove_finished(seconds: float) -> None:
+                # 次の動画の映像を書き出していれば、前の動画は読み終えている
+                while ends and seconds > ends[0][0] + _FINISHED_MARGIN_SECONDS:
+                    with contextlib.suppress(OSError):
+                        ends[0][1].unlink(missing_ok=True)
+                    ends.pop(0)
+
+            result = await self._run_with_progress(
+                command,
+                total_duration,
+                on_progress or (lambda _percent, _message: None),
+                cwd=abs_clips[0].parent,
+                input_bytes=thumbnail,
+                on_time=remove_finished,
+                cancel_check=cancel_check,
+            )
         except asyncio.CancelledError:
             output.unlink(missing_ok=True)
             raise

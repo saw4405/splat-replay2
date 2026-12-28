@@ -350,6 +350,32 @@ class AssetFileOperations:
         marker.with_suffix(f"{marker.suffix}.tmp").unlink(missing_ok=True)
         return target
 
+    def discard_pending_retention(
+        self, source: Path, destination_dir: Path
+    ) -> None:
+        """元動画の明示削除に先立ち、中断したコピーの記録を解消する。"""
+        marker = source.with_name(f".{source.name}.retention.json")
+        target = destination_dir / source.name
+        if not marker.is_file() or target.exists():
+            return
+
+        for suffix in self._load_retention_marker(marker, source.name):
+            source_sidecar = source.with_suffix(suffix)
+            target_sidecar = target.with_suffix(suffix)
+            temporary = target_sidecar.with_name(
+                f".{target_sidecar.name}.retaining"
+            )
+            temporary.unlink(missing_ok=True)
+            if (
+                target_sidecar.is_file()
+                and source_sidecar.is_file()
+                and target_sidecar.read_bytes() == source_sidecar.read_bytes()
+            ):
+                target_sidecar.unlink()
+
+        marker.with_suffix(f"{marker.suffix}.tmp").unlink(missing_ok=True)
+        marker.unlink()
+
     def list_pending_retention(self, source_dir: Path) -> list[Path]:
         """source directory に残る保持途中 marker の対象を返す。"""
         pending: list[Path] = []

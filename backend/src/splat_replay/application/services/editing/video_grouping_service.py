@@ -18,6 +18,11 @@ from splat_replay.domain.models import (
 )
 
 
+def _started_at(asset: VideoAsset) -> tuple[str, str]:
+    started = asset.metadata.started_at if asset.metadata else None
+    return started.isoformat() if started else "", asset.video.name
+
+
 class VideoGroupingService:
     """VideoAsset を時刻帯・マッチ・ルールごとにグループ化する。"""
 
@@ -35,7 +40,8 @@ class VideoGroupingService:
             Tuple[datetime.date, datetime.time, str, str], List[VideoAsset]
         ] = defaultdict(list)
 
-        for asset in assets:
+        # 録画フォルダの並びは時刻順とは限らない（macOS）。つなぐ順をそろえる
+        for asset in sorted(assets, key=_started_at):
             if asset.metadata is None:
                 self.logger.warning(
                     "メタデータ未設定の動画を検出しました",
