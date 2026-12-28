@@ -1,6 +1,10 @@
 /** 演出の状況を、画面に出す言葉と数に直す。 */
 
-import type { DecorationMatch, DecorationStatus } from '../../../api/decoration';
+import {
+  decorationFrameUrl,
+  type DecorationMatch,
+  type DecorationStatus,
+} from '../../../api/decoration';
 
 /** 今の試合。どれにも取りかかっていなければ、最後に終えた試合。 */
 export function focusedMatch(status: DecorationStatus): number {
@@ -27,6 +31,21 @@ export function stageLabel(status: DecorationStatus): string {
     return `録画を読み取っています ${match.done} / ${match.total}区間`;
   }
   return match.total > 0 ? '演出の内容を決めています' : '録画を読み取っています';
+}
+
+/** その時刻にいちばん近い、演出入りのコマ。無ければ null。 */
+export function decoratedFrameUrl(
+  status: DecorationStatus,
+  videoId: string,
+  seconds: number
+): string | null {
+  const index = status.matches.findIndex((match) => match.video_id === videoId);
+  const ready = status.matches[index]?.frames.filter((frame) => frame.ready) ?? [];
+  if (ready.length === 0) return null;
+  const nearest = ready.reduce((a, b) =>
+    Math.abs(b.seconds - seconds) < Math.abs(a.seconds - seconds) ? b : a
+  );
+  return decorationFrameUrl(status.token, index, 'decorated', nearest.number);
 }
 
 /** 一覧が長いときに見せる、今の試合とその前後の先頭位置。 */

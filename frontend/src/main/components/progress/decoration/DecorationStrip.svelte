@@ -22,10 +22,6 @@
 
 {#if match}
   <div class="decoration-strip" aria-label="この試合の演出">
-    <div class="strip-heading">
-      <span>{matchIndex + 1}試合目の演出</span>
-      <span class="strip-percent">{drawPercent(match)}%</span>
-    </div>
     <div
       class="strip-bar"
       role="progressbar"
@@ -69,19 +65,6 @@
     flex-direction: column;
     gap: 0.4rem;
     min-width: 0;
-  }
-
-  .strip-heading {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.85rem;
-    font-weight: 700;
-    color: rgba(var(--theme-rgb-white), 0.9);
-  }
-
-  .strip-percent {
-    color: rgb(var(--theme-rgb-accent));
-    font-variant-numeric: tabular-nums;
   }
 
   .strip-bar {
@@ -169,6 +152,21 @@
     align-self: center;
     font-size: 0.8rem;
     color: rgba(var(--theme-rgb-white), 0.45);
+  }
+
+  /* 狭い画面では映像を優先し、カードは1行にして横に送る */
+  @media (max-width: 56.25rem) {
+    .film {
+      display: none;
+    }
+
+    .cards {
+      grid-auto-flow: column;
+      grid-auto-columns: 4.6rem;
+      grid-template-columns: none;
+      min-height: 0;
+      overflow-x: auto;
+    }
   }
 
   @keyframes appear {

@@ -14,6 +14,7 @@
   import DecorationStage from './decoration/DecorationStage.svelte';
   import DecorationStrip from './decoration/DecorationStrip.svelte';
   import EditSidebar from './EditSidebar.svelte';
+  import { decoratedFrameUrl } from './decoration/decorationView';
   import { UploadCloud, Film, AlertTriangle, Youtube, SquareStack } from 'lucide-svelte';
   import {
     ProgressStateMachine,
@@ -844,7 +845,7 @@
         ? 0
         : getMinuteFrameSeconds(secondsInClip, targetClip)
       : 0;
-    const image = targetClip ? buildProgressFrameUrl(targetClip.video_id, targetSeconds) : '';
+    const image = targetClip ? previewFrameUrl(targetClip.video_id, targetSeconds) : '';
 
     const percent = totalDurationSeconds > 0 ? (progressSeconds / totalDurationSeconds) * 100 : 0;
 
@@ -912,7 +913,7 @@
         addRequest(
           ownerId,
           `clip:${clipIndex}:${clip.video_id}`,
-          buildProgressFrameUrl(clip.video_id, getReusableClipFrameSeconds(clip)),
+          previewFrameUrl(clip.video_id, getReusableClipFrameSeconds(clip)),
           priority
         );
       }
@@ -1021,6 +1022,13 @@
     return `/api/assets/recorded/${encodeURIComponent(
       videoId
     )}/frame?t=${normalizedSeconds}&w=${progressFrameWidth}`;
+  }
+
+  // 結合からは演出入りのコマを使う。途中の絵が消えた後も、読み込んだ分は残る
+  function previewFrameUrl(videoId: string, seconds: number): string {
+    const joined = currentStep === 'merging' || currentStep === 'packaging';
+    const decorated = joined && decoration ? decoratedFrameUrl(decoration, videoId, seconds) : null;
+    return decorated ?? buildProgressFrameUrl(videoId, seconds);
   }
 
   function getReusableClipFrameSeconds(clip: VideoAssetPayload): number {
@@ -1375,7 +1383,7 @@
   minHeight={dialogMinHeight}
   onClose={handleClose}
 >
-  <section class="dialog-body neon-abyss-theme" data-testid="progress-scroll-body">
+  <section class="dialog-body progress-body neon-abyss-theme" data-testid="progress-scroll-body">
     <!-- 接続エラー表示 (最小化ヘッダー警告) -->
     {#if connectionState === 'error'}
       <div class="connection-mini-alert" role="alert">
@@ -1424,12 +1432,14 @@
             </h3>
           </div>
         </div>
-        <div class="assembly-monitor glass-surface">
+        <div class="assembly-monitor glass-surface" class:has-sidebar={Boolean(currentItem)}>
           {#if currentItem}
             <EditSidebar
               matchName={currentItem.clips?.match_name ?? 'バンカラマッチ'}
               ruleName={currentItem.clips?.rule_name ?? 'ガチエリア'}
-              dateLabel={currentItem.clips?.date_label?.replace('\n', ' ') ?? ''}
+              dateLabel={showDecorationStrip
+                ? (currentItem.clips?.date_label.replace('\n', ' ') ?? '')
+                : ''}
               clips={activeClips}
               stepKey={currentItem.activeStepKey}
               {decorateMessage}
@@ -1672,7 +1682,7 @@
                         {@const activeClip = clips[currentMergingInfo.clipIndex]}
                         <div
                           class="clip-bubble-popup"
-                          style={`left: ${currentMergingInfo.percent}%;`}
+                          style={`left: clamp(4.5rem, ${currentMergingInfo.percent}%, calc(100% - 4.5rem));`}
                         >
                           <div class="bubble-content shadow-glow">
                             <div class="bubble-stage paintball-font">
@@ -2302,8 +2312,7 @@
 
   .multi-timeline-area {
     flex: 0 0 auto;
-    max-height: clamp(10rem, 24vh, 17rem);
-    overflow: hidden;
+    overflow: visible;
     display: flex;
     flex-direction: column;
     gap: 1rem;
@@ -3386,21 +3395,27 @@
 
     .assembly-panel.responsive-stage-active .assembly-monitor {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr);
       gap: 0.375rem;
       padding: 0.5rem;
       overflow: hidden;
     }
 
+    .assembly-panel.responsive-stage-active .assembly-stage {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    .assembly-panel.responsive-stage-active .video-slot {
+      flex: 1 1 0;
+      display: flex;
+      container-type: size;
+    }
+
     .assembly-panel.responsive-stage-active .video-preview-window {
-      width: auto;
-      height: 100%;
+      width: min(100cqw, 100cqh * 16 / 9);
       min-width: 0;
       min-height: 0;
-      max-width: 100%;
-      max-height: 100%;
-      align-self: center;
-      justify-self: center;
     }
 
     .assembly-panel.responsive-stage-active .multi-timeline-area {
@@ -3472,6 +3487,83 @@
       white-space: normal;
       overflow: visible;
     }
+  }
+
+  /* 広い画面では、映像を大きくするために周りの余白と見出しを詰める */
+  @media (min-width: 56.3125rem) {
+    :global(.dialog-overlay:has(.progress-body)) {
+      padding: 0.75rem;
+    }
+
+    :global(.dialog-container:has(.progress-body) > .dialog-header) {
+      padding: 0.5rem 1.25rem;
+    }
+
+    :global(.dialog-container:has(.progress-body) > .dialog-header h2) {
+      font-size: 1.2rem;
+    }
+
+    :global(.dialog-container:has(.progress-body) > .dialog-body) {
+      padding: 0.25rem 0.5rem;
+    }
+
+    :global(.dialog-container:has(.progress-body) > .dialog-footer) {
+      padding: 0;
+    }
+
+    .dialog-footer {
+      padding: 0.4rem 1.25rem;
+    }
+
+    .wf-pipeline:not(.upload-stage-expanded) .assembly-panel {
+      padding: 0.4rem;
+    }
+
+    .wf-pipeline:not(.upload-stage-expanded) .assembly-monitor {
+      padding: 0.5rem;
+    }
+
+    /* 見出しは成績の列の上に重ねて、映像の上に行を作らない */
+    .wf-pipeline:not(.upload-stage-expanded) .assembly-header {
+      position: absolute;
+      top: 0.9rem;
+      left: 0.9rem;
+      z-index: 2;
+      margin: 0;
+    }
+
+    .wf-pipeline:not(.upload-stage-expanded) .assembly-monitor.has-sidebar :global(.edit-sidebar) {
+      padding-top: 2.75rem;
+    }
+
+    .timeline-row {
+      min-height: 0;
+      gap: 0.25rem;
+    }
+
+    .timeline-row.active {
+      margin-bottom: 3rem;
+    }
+  }
+
+  /* 高さが足りない画面では、後に控える枠を出さずに映像へ回す */
+  @media (max-height: 68rem) {
+    .timeline-row.active ~ .timeline-row {
+      display: none;
+    }
+  }
+
+  /* 吹き出しは、成績とメダルを1行にして低くする */
+  .bubble-content {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    column-gap: 0.5rem;
+  }
+
+  .bubble-stage {
+    flex-basis: 100%;
+    text-align: center;
   }
 
   /* 狭い画面では縦に並べ、映像は横幅いっぱいにする */

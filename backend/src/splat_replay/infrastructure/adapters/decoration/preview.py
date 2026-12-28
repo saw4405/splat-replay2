@@ -26,13 +26,13 @@ from .job import JobFolder
 from .painting.character import hidden
 from .painting.compositing import Image
 from .painting.overlay import Extras
-from .painting.wings import evolutions
+from .painting.wings import MORPH, evolutions
 
 _SHOT = (960, 540)
 _SHOTS = 16  # 演出の場面とは別に、等間隔で抜くコマ数
 _TAIL = 12  # 末尾は読めないことがあるので避けるコマ数
 _STAGES = 8  # サムネイルの途中の絵の上限
-_WINGS_SHOWN = 1.5  # 翼の進化を見せられる、残りの効果時間
+_WINGS_SHOWN = 0.6  # 翼の形が落ち着いて見える、最短の秒数
 
 
 def save_picture(path: Path, image: Image, size: tuple[int, int]) -> None:
@@ -131,23 +131,25 @@ def _climax_label(climax: Climax) -> str:
 def _wings(
     match: MatchReading, extras: Extras
 ) -> list[tuple[str, str, float]]:
-    """翼の進化。直後にやられると羽根が散る所が写るので、長く残る回を見せる。"""
+    """翼の進化。いちばん進んだ形が、切り替わり終えて見えている時を写す。"""
     if extras.drinks is None:
         return []
-    found = [
-        (t, effect.end - t)
-        for effect in extras.drinks.mine
-        if match.zero <= effect.start < match.play[1]
-        for t in evolutions(effect, match.strikes)
-    ]
-    if not found:
+    spans: list[tuple[int, float, float]] = []  # (段階, 見え始め, 長さ)
+    for effect in extras.drinks.mine:
+        if not match.zero <= effect.start < match.play[1]:
+            continue
+        times = evolutions(effect, match.strikes)
+        for level, t in enumerate(times, 1):
+            end = times[level] if level < len(times) else effect.end
+            spans.append((level, t + MORPH, end - t - MORPH))
+    if not spans:
         return []
-    at, left = next(
-        (row for row in found if row[1] >= _WINGS_SHOWN),
-        max(found, key=lambda row: row[1]),
+    clear = [row for row in spans if row[2] >= _WINGS_SHOWN]
+    _, start, length = (
+        max(clear) if clear else max(spans, key=lambda row: row[2])
     )
-    shown = at + min(_WINGS_SHOWN, left) * 0.6
-    return [("wings", "翼の進化", shown)] * len(found)
+    shown = start + max(0.0, min(_WINGS_SHOWN, length)) * 0.6
+    return [("wings", "翼の進化", shown)] * len(spans)
 
 
 def _dreams_and_drinks(

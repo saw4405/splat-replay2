@@ -110,7 +110,7 @@
       <dd>{ruleName}</dd>
     </div>
   </dl>
-  <p class="date paintball-font">{dateLabel}</p>
+  {#if dateLabel}<p class="date paintball-font">{dateLabel}</p>{/if}
 
   <ol class="steps" aria-label="編集の工程">
     {#each steps as step (step.label)}
@@ -277,8 +277,28 @@
     }
 
     .matches,
-    .range {
+    .range,
+    .date,
+    .decorate-status {
       display: none;
+    }
+
+    .edit-sidebar {
+      gap: 0.3rem;
+    }
+
+    .conditions dt {
+      display: none;
+    }
+
+    .steps {
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+    }
+
+    .detail {
+      margin-left: 0;
     }
   }
 </style>

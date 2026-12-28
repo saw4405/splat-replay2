@@ -21,8 +21,19 @@
   const STEP_MS = 700;
   const HOLD_MS = 1600;
 
+  // status はポーリングのたびに入れ替わるので、effect は値が変わったときだけ動く
+  // ように、必要な値を1つずつ取り出して依存する
+  const token = $derived(status.token);
+  const paused = $derived(status.paused);
+  const steps = $derived(status.thumbnail_steps);
   const matchIndex = $derived(focusedMatch(status));
   const match = $derived(status.matches[matchIndex]);
+  const videoId = $derived(match?.video_id ?? '');
+  const reading = $derived(match?.phase === 'reading');
+  const readingSeconds = $derived(
+    match && match.total > 0 ? Math.floor(30 + (match.done / match.total) * 240) : 30
+  );
+  const hasReady = $derived(match?.frames.some((frame) => frame.ready) ?? false);
   let shown = $state<{ key: string; raw: string; decorated: string } | null>(null);
   let rawPreview = $state('');
   let thumbnailStep = $state(-1);
@@ -37,12 +48,10 @@
   // 出来たコマを、時間順に1枚ずつ見せる
   $effect(() => {
     void tick;
-    const current = match;
-    if (!current || status.paused) return;
-    const token = status.token;
     const index = matchIndex;
+    if (!hasReady || paused) return;
     untrack(() => {
-      const next = current.frames.find((f) => f.ready && !seen.has(`${index}:${f.number}`));
+      const next = match?.frames.find((f) => f.ready && !seen.has(`${index}:${f.number}`));
       if (!next) return;
       seen.add(`${index}:${next.number}`);
       shown = {
@@ -55,31 +64,28 @@
 
   // 読み取り中は、まだ描いたコマが無いので、元の録画を順に見せる
   $effect(() => {
-    const current = match;
-    if (!current || current.phase !== 'reading' || status.paused) return;
-    const fraction = current.total > 0 ? current.done / current.total : 0;
-    const seconds = Math.floor(30 + fraction * 240);
-    rawPreview = `/api/assets/recorded/${encodeURIComponent(current.video_id)}/frame?t=${seconds}&w=960`;
+    if (!reading || paused || !videoId) return;
+    rawPreview = `/api/assets/recorded/${encodeURIComponent(videoId)}/frame?t=${readingSeconds}&w=960`;
     shown = null;
   });
 
   $effect(() => {
-    const steps = status.thumbnail_steps;
-    const token = status.token;
-    if (steps <= 0) return;
+    const count = steps;
+    const owner = token;
+    if (count <= 0) return;
     untrack(() => onAssembling?.(true));
     thumbnailStep = 0;
     let done: ReturnType<typeof setTimeout> | null = null;
     const timer = setInterval(() => {
-      if (thumbnailStep < steps - 1) {
+      if (thumbnailStep < count - 1) {
         thumbnailStep += 1;
         return;
       }
       clearInterval(timer);
-      done = setTimeout(() => onAssembling?.(false), HOLD_MS);
+      done = setTimeout(() => untrack(() => onAssembling?.(false)), HOLD_MS);
     }, STEP_MS);
     // 消える前に絵を読み込んでおく
-    for (let step = 0; step < steps; step += 1) new Image().src = thumbnailStepUrl(token, step);
+    for (let step = 0; step < count; step += 1) new Image().src = thumbnailStepUrl(owner, step);
     return () => {
       clearInterval(timer);
       if (done) clearTimeout(done);
@@ -89,9 +95,13 @@
 
 <div class="decoration-stage" data-testid="decoration-stage">
   {#if thumbnailStep >= 0}
+    {#if thumbnailStep === 0 && shown}
+      <img class="stage-picture backdrop" src={shown.decorated} alt="" />
+    {/if}
     <img
       class="stage-picture"
-      src={thumbnailStepUrl(status.token, thumbnailStep)}
+      class:first-step={thumbnailStep === 0}
+      src={thumbnailStepUrl(token, thumbnailStep)}
       alt="組み立て中のサムネイル"
     />
   {:else if shown}
@@ -125,6 +135,15 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+  }
+
+  /* 最初の1枚は地が黒いので、直前の場面を暗くして敷く */
+  .backdrop {
+    filter: brightness(0.3);
+  }
+
+  .first-step {
+    mix-blend-mode: lighten;
   }
 
   .raw-layer {
