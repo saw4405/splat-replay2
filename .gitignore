@@ -229,11 +229,21 @@ client_secrets.json
 token.pickle
 logs/
 videos/
+backend/config/editing/
+backend/config/decoration_*.json
+backend/decoration-assets/
+# 演出素材の原本（再配布できない音を含む）
+backend/decoration-sources/
 backend/outputs/
 .specify/
 .serena/
 installation_state.toml
 .task/
 
+# 試作と検討資料（ゲーム映像や再配布できない素材を含む）
+/prototypes/
+# 調査に使ったゲーム画面の静止画
+/docs/incidents/*-frames/
+
 # ショート動画のローカル参考資料
-/.codex/skills/create-short-video/reference/
+/.agents/skills/create-short-video/reference/
