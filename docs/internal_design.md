@@ -101,6 +101,7 @@ graph LR
 | `backend/src/splat_replay/interface/gui/` | pywebview ランタイム統合 |
 | `backend/src/splat_replay/interface/cli/` | CLI 入口 |
 | `backend/src/splat_replay/infrastructure/adapters/` | OBS、FFmpeg、OCR、音声、upload、system などの具象実装 |
+| `backend/src/splat_replay/infrastructure/adapters/decoration/` | 試合の演出。作業プロセス（`worker.py`）で録画を読み（`reading/`）、描く（`painting/`）。本体とは作業フォルダのファイルで受け渡し、途中の状態と画像は `preview.py` が書く |
 | `backend/src/splat_replay/infrastructure/repositories/` | 動画資産と sidecar の永続化 |
 | `backend/src/splat_replay/infrastructure/matchers/` | 画像マッチャー実装と registry |
 | `backend/src/splat_replay/infrastructure/messaging/` | `EventBus`、`CommandBus`、`FrameHub` |
@@ -135,6 +136,14 @@ OS 固有の具象実装:
   - 画像マッチング設定の保存先
 - `videos/`, `outputs/`, `logs/`
   - 録画・編集結果・ログの保存先
+- `config/editing/`
+  - 手動編集のプロジェクト
+- `config/decoration_*.json`
+  - 演出で使った句、試合の記録、サムネイルの案の履歴
+- `decoration-assets/`
+  - 演出の素材一式。`backend/scripts/build_decoration_assets.py` で作る。再配布できない素材を含むため Git 管理外
+- `decorating/`
+  - 演出の作業場所。編集が終わると消える
 
 通常開発時、これらは backend 側の runtime root 配下に作成されます。
 frozen macOS 版の runtime root は `~/Library/Application Support/io.github.saw4405.splatreplay/`、Windows frozen 版は実行ファイルのあるディレクトリです。
@@ -235,6 +244,14 @@ frozen macOS 版の runtime root は `~/Library/Application Support/io.github.sa
 MP4 はそのまま返し、MKV には一時 MP4 を用意します。MP4 の作成は FFmpeg アダプターに委譲されます。
 FastAPI lifespan の終了処理で `VideoPreviewService.close()` を呼び、プロセス専用の一時ディレクトリを削除します。
 異常終了時の削除は保証しません。
+
+### 5.4 演出の進み具合
+
+段階の切り替わりは `/api/events/progress`（SSE）で届きます。演出の間の細かな状況
+（描画の％、入れる演出の一覧、途中の画像、サムネイルを描く順の絵）は件数が多いため
+通知に積まず、`DecorationBoard` が今の状態だけを持ちます。進捗画面は
+`/api/progress/decoration` を繰り返し読み、途中の画像も同じ経路の下から取得します。
+途中の画像は演出の作業場所に置き、グループの編集が終わると消えます。
 
 ## 6. 横断関心事
 
