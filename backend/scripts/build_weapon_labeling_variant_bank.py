@@ -303,7 +303,7 @@ def build_variant_bank(
                         assets_dir=resolved_assets_dir,
                         target_path=base_mask_path,
                     ),
-                    "source_image_path": str(row.image_path),
+                    "source_image_path": row.image_path.name,
                     "self_score": _extract_self_score_from_filename(
                         row.image_value
                     ),
