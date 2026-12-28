@@ -4,28 +4,63 @@
   import VideoPreviewContainer from './components/recording/VideoPreviewContainer.svelte';
   import BottomDrawer from './components/recording/BottomDrawer.svelte';
   import AutoProcessNotification from './components/AutoProcessNotification.svelte';
+  import NotificationDialog from '../common/components/NotificationDialog.svelte';
   import { onMount } from 'svelte';
   import { processApi } from './api/process';
   import { cancelEditUploadProcess } from './api/assets';
   import { subscribeDomainEvents } from './domainEvents';
-  import { notifyRecordingStarted, notifyRecordingStopped } from './notification';
+  import {
+    notifyRecordingStarted,
+    notifyRecordingStopped,
+    showNotificationAlways,
+  } from './notification';
   import ImportedVideoEntry from './components/imported/ImportedVideoEntry.svelte';
+  import EditingProjects from './components/editor/EditingProjects.svelte';
   import type {
     DomainEvent,
     AutoProcessPendingPayload,
     AutoSleepPendingPayload,
   } from './domainEvents';
 
+  let manualEditing = $state(false);
+  let modeLocked = $state(false);
+  let isProcessing = $state(false);
+  let modeRequest = 0;
+
+  async function refreshProcessMode(): Promise<void> {
+    const request = ++modeRequest;
+    try {
+      const mode = await processApi.getMode();
+      if (request !== modeRequest) return;
+      modeLocked = mode.mode_locked;
+      updateManualEditing(mode.manual_editing);
+    } catch (error) {
+      console.error('動作モードの取得エラー:', error);
+    }
+  }
+
+  function updateManualEditing(value: boolean): void {
+    if (manualEditing && !value) bottomDrawerRef?.refreshData();
+    manualEditing = value;
+    if (value) {
+      autoProcessPayload = null;
+      autoSleepPayload = null;
+    }
+  }
+
   let isSettingsOpen = $state(false);
+  let isEditingProjectsOpen = $state(false);
   let autoProcessPayload = $state<AutoProcessPendingPayload | null>(null);
   let autoSleepPayload = $state<AutoSleepPendingPayload | null>(null);
   let bottomDrawerRef = $state<BottomDrawer | null>(null);
   let recordedDataCount = $state(0);
+  let recordingProblem = $state('');
   const drawerButtonLabel = $derived(
     recordedDataCount > 0 ? `データ一覧（録画 ${recordedDataCount}件）` : 'データ一覧'
   );
 
   function openSettings(): void {
+    void refreshProcessMode();
     isSettingsOpen = true;
   }
 
@@ -38,18 +73,22 @@
   }
 
   onMount(() => {
+    void refreshProcessMode();
     const eventSource = subscribeDomainEvents((event: DomainEvent) => {
       if (event.type === 'domain.process.pending') {
-        autoProcessPayload = event.payload as unknown as AutoProcessPendingPayload;
+        if (!manualEditing)
+          autoProcessPayload = event.payload as unknown as AutoProcessPendingPayload;
       } else if (event.type === 'domain.process.sleep.pending') {
-        autoSleepPayload = event.payload as unknown as AutoSleepPendingPayload;
+        if (!manualEditing) autoSleepPayload = event.payload as unknown as AutoSleepPendingPayload;
       } else if (event.type === 'domain.process.edit_upload_completed') {
         autoProcessPayload = null;
+        void refreshProcessMode();
       } else if (event.type === 'domain.process.sleep.started') {
         autoSleepPayload = null;
       } else if (event.type === 'domain.process.sleep.cancelled') {
         autoSleepPayload = null;
       } else if (event.type === 'domain.process.started') {
+        void refreshProcessMode();
         // 自動処理が実際に開始された
         autoProcessPayload = null;
         // BottomDrawerに進捗表示を促す
@@ -59,6 +98,12 @@
       } else if (event.type === 'domain.recording.started') {
         // 録画開始時の通知
         notifyRecordingStarted();
+      } else if (event.type === 'domain.recording.start_problem') {
+        recordingProblem =
+          event.payload.status === 'failed'
+            ? '録画を開始できませんでした。この試合は録画されていません。OBS と保存先を確認してください。'
+            : '録画状態を確認できませんでした。OBS の録画状態を確認してください。';
+        void showNotificationAlways('録画の開始を確認', recordingProblem);
       } else if (event.type === 'domain.recording.stopped') {
         // 録画終了時の通知
         notifyRecordingStopped();
@@ -118,9 +163,37 @@
     />
   </div>
 
-  <BottomDrawer bind:this={bottomDrawerRef} onRecordedCountChange={updateRecordedDataCount} />
+  <BottomDrawer
+    bind:this={bottomDrawerRef}
+    onRecordedCountChange={updateRecordedDataCount}
+    onProcessingChange={(value) => {
+      if (isProcessing === value) return;
+      isProcessing = value;
+      void refreshProcessMode();
+    }}
+    {manualEditing}
+    onEditingStart={() => (isEditingProjectsOpen = true)}
+  />
 
-  <SettingsDialog bind:open={isSettingsOpen} />
+  <SettingsDialog
+    bind:open={isSettingsOpen}
+    modeLocked={modeLocked || isProcessing}
+    onManualEditingSaved={(value) => {
+      updateManualEditing(value);
+      void refreshProcessMode();
+    }}
+  />
+  <EditingProjects bind:open={isEditingProjectsOpen} />
+
+  <NotificationDialog
+    isOpen={recordingProblem !== ''}
+    title="録画の開始を確認"
+    message={recordingProblem}
+    variant="error"
+    onClose={() => {
+      recordingProblem = '';
+    }}
+  />
 
   {#if autoProcessPayload}
     <AutoProcessNotification
@@ -204,6 +277,7 @@
     top: 35%;
     transform: translateX(-50%) translateY(-50%);
     white-space: nowrap;
+    pointer-events: none;
     text-shadow:
       0 0 10px rgba(var(--theme-rgb-accent), 0.8),
       0 0 20px rgba(var(--theme-rgb-accent), 0.6),

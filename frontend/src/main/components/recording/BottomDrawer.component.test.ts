@@ -124,6 +124,7 @@ describe('BottomDrawer.svelte', () => {
   function installDefaultResponses(
     processStatuses: Array<Record<string, unknown>>,
     options: {
+      recordedEligibleForAutoProcessing?: boolean;
       editedAssets?: Array<Record<string, unknown>>;
       editedResponse?: Promise<Response>;
     } = {}
@@ -134,6 +135,7 @@ describe('BottomDrawer.svelte', () => {
         return jsonResponse([
           {
             id: 'recorded-1',
+            eligible_for_auto_processing: options.recordedEligibleForAutoProcessing,
             path: '/tmp/recorded-1.mp4',
             filename: 'recorded-1.mp4',
             started_at: null,
@@ -301,6 +303,31 @@ describe('BottomDrawer.svelte', () => {
     expect(setIntervalSpy).toHaveBeenCalled();
   });
 
+  it('手動の編集開始は自動処理を送信せず編集画面を開く', async () => {
+    const onEditingStart = vi.fn();
+    installDefaultResponses([]);
+    render(BottomDrawer, { props: { manualEditing: true, onEditingStart } });
+
+    await fireEvent.click(screen.getByRole('button', { name: '編集開始' }));
+
+    expect(onEditingStart).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/process/edit-upload')).toBe(false);
+  });
+
+  it('手動で選択済みの録画とそのプレビューだけなら自動処理を開始できない', async () => {
+    installDefaultResponses([], {
+      recordedEligibleForAutoProcessing: false,
+      editedAssets: [{ id: 'preview', source: 'pending' }],
+    });
+    render(BottomDrawer);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('recorded-count')).toHaveTextContent('1');
+      expect(screen.getByTestId('edited-count')).toHaveTextContent('1');
+    });
+    expect(screen.getByRole('button', { name: '自動処理' })).toBeDisabled();
+  });
+
   it('accepted=false でも返却 status が running なら ProgressDialog に合流する', async () => {
     installDefaultResponses([
       {
@@ -317,10 +344,10 @@ describe('BottomDrawer.svelte', () => {
     render(BottomDrawer);
 
     await waitFor(() => {
-      expect(screen.getByTestId('drawer-process-button')).not.toBeDisabled();
+      expect(screen.getByRole('button', { name: '自動処理' })).not.toBeDisabled();
     });
 
-    await screen.getByTestId('drawer-process-button').click();
+    await fireEvent.click(screen.getByRole('button', { name: '自動処理' }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

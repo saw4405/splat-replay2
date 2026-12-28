@@ -1191,6 +1191,19 @@ describe('SettingsDialog.svelte', () => {
       json: async () => ({ sections: mockSections }),
     });
 
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        autosave: true,
+        opening: [],
+        between_battles: [],
+        ending: [],
+        death_mode: 'keep',
+        death_speed: 4,
+      })
+    );
+    fetchMock.mockResolvedValueOnce(Response.json({ assets: [] }));
+    fetchMock.mockResolvedValueOnce(Response.json({ automatic_death_detection: false }));
+
     render(SettingsDialog, { props: { open: true } });
 
     const basicRecordingSection = await screen.findByTestId('settings-section-recording');
@@ -1295,6 +1308,70 @@ describe('SettingsDialog.svelte', () => {
     await user.click(checkbox);
 
     expect(screen.getByText('オフ')).toBeInTheDocument();
+  });
+
+  it('手動モードでは自動設定をオフ表示にし、設定値を保存して自動に戻すと復元する', async () => {
+    const user = userEvent.setup();
+    const onManualEditingSaved = vi.fn();
+    const fields: SettingsSection['fields'] = [
+      ['manual_editing', '手動で編集する', false],
+      ['edit_after_power_off', '電源オフ後に編集開始する', true],
+      ['sleep_after_upload', 'アップロード終了後にスリープする', true],
+    ].map(([id, label, value]) => ({
+      id: String(id),
+      label: String(label),
+      value,
+      description: '',
+      type: 'boolean',
+      requirement: 'optional',
+      display_level: 'basic',
+      user_editable: true,
+    }));
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ sections: [{ id: 'behavior', label: '動作', fields }] }),
+    });
+
+    const { rerender } = render(SettingsDialog, { props: { open: true, onManualEditingSaved } });
+    const mode = await screen.findByRole('checkbox', { name: '手動で編集する' });
+    const automatic = [
+      screen.getByRole('checkbox', { name: '電源オフ後に編集開始する' }),
+      screen.getByRole('checkbox', { name: 'アップロード終了後にスリープする' }),
+    ];
+    await rerender({ modeLocked: true });
+    expect(mode).toBeDisabled();
+    await rerender({ modeLocked: false });
+    await user.click(mode);
+    for (const setting of automatic) {
+      expect(setting).toBeDisabled();
+      expect(setting).not.toBeChecked();
+    }
+    await user.click(mode);
+    for (const setting of automatic) {
+      expect(setting).toBeEnabled();
+      expect(setting).toBeChecked();
+    }
+    await user.click(mode);
+    await user.click(screen.getByRole('button', { name: '保存', exact: true }));
+    await waitFor(() => expect(onManualEditingSaved).toHaveBeenCalledWith(true));
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/settings',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({
+          sections: [
+            {
+              id: 'behavior',
+              values: {
+                manual_editing: true,
+                edit_after_power_off: true,
+                sleep_after_upload: true,
+              },
+            },
+          ],
+        }),
+      })
+    );
   });
 
   it('セクションをクリックすると切り替わる', async () => {

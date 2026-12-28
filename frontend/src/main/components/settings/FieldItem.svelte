@@ -10,6 +10,9 @@
     sectionId: string;
     path?: string[];
     variant?: 'card' | 'flat';
+    disabled?: boolean;
+    showBooleanOff?: boolean;
+    booleanLabels?: { on: string; off: string };
     updateField: (field: SettingField, value: FieldValue) => void;
     updateGroupField: (group: SettingField, child: SettingField, value: FieldValue) => void;
     parentGroup?: SettingField | null;
@@ -22,6 +25,9 @@
     sectionId,
     path = [],
     variant = 'card',
+    disabled = false,
+    showBooleanOff = false,
+    booleanLabels = { on: 'オン', off: 'オフ' },
     updateField,
     updateGroupField,
     parentGroup = null,
@@ -29,6 +35,7 @@
     onTestSpeech,
   }: Props = $props();
 
+  const checked = $derived(!showBooleanOff && Boolean(field.value));
   const pathTokens = $derived([...path, field.id]);
   const elementId = $derived(`${sectionId}-${pathTokens.join('-')}`);
   const labelElementId = $derived(`${elementId}-label`);
@@ -198,13 +205,16 @@
     </div>
     {#if field.type === 'boolean'}
       <div class="boolean-control">
-        <span class="toggle-state" aria-hidden="true">{field.value ? 'オン' : 'オフ'}</span>
+        <span class="toggle-state" aria-hidden="true"
+          >{checked ? booleanLabels.on : booleanLabels.off}</span
+        >
         <label class="toggle-switch" for={elementId}>
           <input
             id={elementId}
             aria-describedby={field.description ? descriptionId : undefined}
             type="checkbox"
-            checked={Boolean(field.value)}
+            {checked}
+            {disabled}
             onchange={commitCheckbox}
           />
           <span class="toggle-slider"></span>

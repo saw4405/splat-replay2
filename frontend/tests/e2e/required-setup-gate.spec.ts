@@ -61,7 +61,7 @@ test('必須設定不足がある完了済み環境をセットアップへ戻�
   await expect(
     page.getByRole('heading', { name: '起動に必要な設定が不足しています' })
   ).toBeVisible();
-  await expect(page.getByRole('button', { name: '処理開始' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '自動処理' })).toHaveCount(0);
   await page.getByRole('button', { name: '修復する' }).click();
 
   await expect(page.getByRole('heading', { name: '認証情報ファイルの配置' })).toBeVisible();

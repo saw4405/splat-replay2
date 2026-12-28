@@ -1,6 +1,18 @@
 import { JSON_HEADERS, safeReadText } from './utils.ts';
+import type { ProcessModeResponse } from './types.ts';
 
 export const processApi = {
+  getMode: async (): Promise<ProcessModeResponse> => {
+    const response = await fetch('/api/process/mode', { cache: 'no-store' });
+    if (!response.ok) {
+      throw new Error('動作モードを読み込めませんでした');
+    }
+    const mode: Partial<ProcessModeResponse> | null = await response.json();
+    if (typeof mode?.manual_editing !== 'boolean' || typeof mode.mode_locked !== 'boolean') {
+      throw new Error('動作モードの取得結果を確認できませんでした');
+    }
+    return { manual_editing: mode.manual_editing, mode_locked: mode.mode_locked };
+  },
   start: async (): Promise<void> => {
     const response = await fetch('/api/process/start', {
       method: 'POST',

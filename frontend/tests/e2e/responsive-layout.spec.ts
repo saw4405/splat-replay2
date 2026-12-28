@@ -292,10 +292,7 @@ test('main responsive layout: narrow controls keep accessible names', async ({ p
   await page.setViewportSize({ width: 320, height: 568 });
   await gotoMain(page);
 
-  await expect(page.getByTestId('drawer-process-button')).toHaveAttribute(
-    'aria-label',
-    '録画データの編集とYouTubeアップロードを開始'
-  );
+  await expect(page.getByTestId('drawer-process-button')).toHaveAccessibleName('自動処理');
 });
 
 test('Capture Control keeps two manual actions inside its frame', async ({ page }) => {

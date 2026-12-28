@@ -56,7 +56,7 @@ test('進捗ダイアログは一部画像APIが失敗しても動画枠とシ�
 
   const startButton = page.getByTestId('drawer-process-button');
   await expect(startButton).toBeVisible({ timeout: 30_000 });
-  await expect(startButton).toHaveText(/処理開始/);
+  await expect(startButton).toHaveText(/自動処理/);
   await expect(startButton).toBeEnabled();
 
   const successfulFrameUrls: string[] = [];

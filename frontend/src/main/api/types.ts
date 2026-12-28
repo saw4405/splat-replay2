@@ -60,6 +60,7 @@ export type EditedVideoThumbnailSource = 'edited' | 'recorded';
 
 export interface RecordedVideo {
   id: string;
+  eligibleForAutoProcessing?: boolean;
   path: string;
   filename: string;
   startedAt: string | null;
@@ -219,4 +220,11 @@ export interface ProgressEvent {
   item_label: string | null;
   progress_percent: number | null;
   clips: GroupPayload[] | null;
+  /** 完了後に利用者へ伝えること。演出を付けられなかった試合など */
+  notice?: string | null;
+}
+
+export interface ProcessModeResponse {
+  manual_editing: boolean;
+  mode_locked: boolean;
 }

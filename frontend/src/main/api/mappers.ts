@@ -16,6 +16,7 @@ import type {
 // バックエンドのレスポンス型
 export type RawRecordedVideo = {
   id: string;
+  eligible_for_auto_processing?: boolean;
   path: string;
   filename: string;
   started_at: string | null;
@@ -84,6 +85,7 @@ export type RawEditUploadTriggerResponse = {
 export function mapRecordedVideo(raw: RawRecordedVideo): RecordedVideo {
   return {
     id: raw.id,
+    eligibleForAutoProcessing: raw.eligible_for_auto_processing !== false,
     path: raw.path,
     filename: raw.filename,
     startedAt: raw.started_at ?? null,

@@ -17,10 +17,18 @@
   type DrawerState = 'closed' | 'full';
 
   interface Props {
+    manualEditing?: boolean;
+    onEditingStart?: () => void;
+    onProcessingChange?: (isProcessing: boolean) => void;
     onRecordedCountChange?: (count: number) => void;
   }
 
-  let { onRecordedCountChange }: Props = $props();
+  let {
+    manualEditing = false,
+    onEditingStart,
+    onProcessingChange,
+    onRecordedCountChange,
+  }: Props = $props();
 
   let drawerState = $state<DrawerState>('closed');
   let activeTab = $state<'recorded' | 'edited' | 'statistics'>('recorded');
@@ -36,6 +44,10 @@
   let modalCloseTimer: number | null = null; // モーダルを閉じるタイマー
 
   const recordedCount = $derived(recordedVideos.length);
+  const hasAutomaticTargets = $derived(
+    recordedVideos.some((video) => video.eligibleForAutoProcessing !== false) ||
+      editedVideos.some((video) => video.source === 'edited')
+  );
   const editedCount = $derived(editedVideos.length);
   const battleCount = $derived(battleHistory.length);
 
@@ -44,6 +56,10 @@
   });
 
   const isProcessing = $derived(processFlow.isProcessing);
+
+  $effect(() => {
+    onProcessingChange?.(isProcessing);
+  });
 
   $effect(() => {
     onRecordedCountChange?.(recordedCount);
@@ -147,6 +163,10 @@
    */
   export function startAutoProcessing(): void {
     processFlow.startAutoProcessing();
+  }
+
+  export function refreshData(): void {
+    void loadData();
   }
 
   /**
@@ -291,14 +311,19 @@
       <button
         class="process-button"
         class:processing={isProcessing}
-        class:ready={recordedCount > 0 || editedCount > 0}
-        disabled={isProcessing || (recordedCount === 0 && editedCount === 0)}
-        aria-label="録画データの編集とYouTubeアップロードを開始"
+        class:ready={manualEditing || hasAutomaticTargets}
+        disabled={isProcessing || (!manualEditing && (isLoadingData || !hasAutomaticTargets))}
         onclick={(e) => {
           e.stopPropagation();
-          void processFlow.startProcessing();
+          if (manualEditing) {
+            onEditingStart?.();
+          } else {
+            void processFlow.startProcessing();
+          }
         }}
-        title="録画データの編集とYouTubeへのアップロードを開始します"
+        title={manualEditing
+          ? '編集画面を開きます'
+          : '録画データの編集とYouTubeへのアップロードを開始します'}
         data-testid="drawer-process-button"
       >
         <div class="button-background"></div>
@@ -317,7 +342,7 @@
             >
               <path d="M3 2L13 8L3 14V2Z" fill="currentColor" />
             </svg>
-            <span>処理開始</span>
+            <span>{manualEditing ? '編集開始' : '自動処理'}</span>
           {/if}
         </div>
       </button>

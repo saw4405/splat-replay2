@@ -20,6 +20,9 @@
   import SpeechDataNotice from '../../../common/components/SpeechDataNotice.svelte';
   import LegalDocumentsDialog from './LegalDocumentsDialog.svelte';
   import ThumbnailDesignDialog from './ThumbnailDesignDialog.svelte';
+  import EditCompositionPanel from './EditCompositionPanel.svelte';
+  import { listAssets, type Asset } from '../../api/editingProjects';
+  import { validateComposition, type CompositionSettings } from './editComposition';
   import type { ThumbnailDesign } from '../../api/thumbnailDesign';
 
   const REMOTE_ACCESS_STATUS_REFRESH_INTERVAL_MS = 5000;
@@ -28,9 +31,11 @@
 
   interface Props {
     open?: boolean;
+    modeLocked?: boolean;
+    onManualEditingSaved?: (value: boolean) => void;
   }
 
-  let { open = $bindable(false) }: Props = $props();
+  let { open = $bindable(false), modeLocked = false, onManualEditingSaved }: Props = $props();
 
   // 親コンポーネントと BaseDialog の bind:open を同期するために公開する。
   export { open };
@@ -45,6 +50,19 @@
   let speechTestOpen = $state(false);
   let legalDocumentsOpen = $state(false);
   let thumbnailDesignOpen = $state(false);
+  let composition = $state<CompositionSettings | null>(null);
+  let compositionInitial = $state('');
+  let compositionAssets = $state<Asset[]>([]);
+  let compositionCapability = $state<'available' | 'unavailable' | 'unknown'>('unknown');
+  let compositionLoading = $state(false);
+  let compositionError = $state('');
+  let compositionUploading = $state(false);
+  let compositionSaved = $state(false);
+  let compositionRequest = 0;
+  const compositionRequired = $derived(sections.some((section) => section.id === 'edit'));
+  const compositionBlocked = $derived(
+    compositionRequired && (compositionLoading || !composition || Boolean(compositionError))
+  );
   const thumbnailDesignField = $derived(
     sections.flatMap((section) => section.fields).find((field) => field.type === 'thumbnail_design')
   );
@@ -57,6 +75,19 @@
   const activeSection = $derived(
     sections.find((section) => section.id === activeSectionId) ?? null
   );
+  const manualEditingField = $derived(
+    sections
+      .find((section) => section.id === 'behavior')
+      ?.fields.find((field) => field.id === 'manual_editing')
+  );
+
+  function isAutomaticBehavior(field: SettingsUiField): boolean {
+    return (
+      field.sourceSectionId === 'behavior' &&
+      (field.id === 'edit_after_power_off' || field.id === 'sleep_after_upload')
+    );
+  }
+
   const visibleActiveFields = $derived(
     activeSection ? filterSettingsFieldsByDisplayMode(activeSection.fields, displayMode) : []
   );
@@ -189,6 +220,14 @@
     speechTestOpen = false;
     legalDocumentsOpen = false;
     thumbnailDesignOpen = false;
+    compositionRequest += 1;
+    composition = null;
+    compositionInitial = '';
+    compositionAssets = [];
+    compositionLoading = false;
+    compositionError = '';
+    compositionUploading = false;
+    compositionSaved = false;
     remoteAccessStatus = null;
     displayMode = 'basic';
     clearSuccessMessageTimer();
@@ -212,6 +251,49 @@
       }
     }
     return null;
+  }
+
+  async function loadComposition(): Promise<void> {
+    const request = ++compositionRequest;
+    compositionLoading = true;
+    compositionError = '';
+    try {
+      const [response, available, capabilities] = await Promise.all([
+        fetch('/api/edit-projects/settings'),
+        listAssets(),
+        fetch('/api/edit-projects/capabilities').catch(() => null),
+      ]);
+      if (!response.ok) throw new Error('動画編集の設定を読み込めませんでした。');
+      const data: CompositionSettings = await response.json();
+      if (
+        typeof data.autosave !== 'boolean' ||
+        !Array.isArray(data.opening) ||
+        !Array.isArray(data.ending) ||
+        !Array.isArray(data.between_battles)
+      )
+        throw new Error('動画編集の設定を読み込めませんでした。');
+      let capability: 'available' | 'unavailable' | 'unknown' = 'unknown';
+      if (capabilities?.ok) {
+        try {
+          const info: { automatic_death_detection?: boolean } = await capabilities.json();
+          if (typeof info.automatic_death_detection === 'boolean')
+            capability = info.automatic_death_detection ? 'available' : 'unavailable';
+        } catch {
+          /* 能力だけの失敗は設定を保持して表示する。 */
+        }
+      }
+      if (request !== compositionRequest) return;
+      composition = data;
+      compositionInitial = JSON.stringify(data);
+      compositionAssets = available.assets;
+      compositionCapability = capability;
+    } catch (cause) {
+      if (request === compositionRequest)
+        compositionError =
+          cause instanceof Error ? cause.message : '動画編集の設定を読み込めませんでした。';
+    } finally {
+      if (request === compositionRequest) compositionLoading = false;
+    }
   }
 
   async function loadRemoteAccessStatus(): Promise<void> {
@@ -251,6 +333,7 @@
         fields: section.fields.map((field) => ({ ...field })),
       }));
       sections = groupSettingsSections(sectionsClone);
+      if (sections.some((section) => section.id === 'edit')) void loadComposition();
       activeSectionId = sections[0]?.id ?? null;
       if (resolveRemoteAccessEnabled(sections) === true) {
         void loadRemoteAccessStatus();
@@ -563,14 +646,51 @@
   const speechTestSettings = $derived(getSpeechTranscriberSettings());
 
   async function saveSettings(): Promise<void> {
-    if (saving || loading) {
+    if (saving || loading || compositionBlocked || compositionUploading) {
+      return;
+    }
+    const compositionValidation = composition ? validateComposition(composition) : null;
+    if (compositionValidation) {
+      errorMessage = compositionValidation;
       return;
     }
     saving = true;
     errorMessage = '';
     successMessage = '';
     clearSuccessMessageTimer();
+    let phase: 'composition' | 'general' = 'composition';
     try {
+      // 同じ設定ファイルへの書込みなので、専用設定→通常設定の順で保存する。
+      const compositionSnapshot = composition ? JSON.stringify(composition) : '';
+      if (compositionSnapshot && compositionSnapshot !== compositionInitial) {
+        let response: Response;
+        try {
+          response = await fetch('/api/edit-projects/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: compositionSnapshot,
+          });
+        } catch {
+          throw new Error(
+            '動画編集の設定の保存を確認できませんでした。ほかの設定はまだ保存していません。もう一度保存してください。'
+          );
+        }
+        if (!response.ok) {
+          let detail = '入力内容を確認してください。';
+          try {
+            const payload: { detail?: unknown } = await response.json();
+            if (typeof payload.detail === 'string') detail = payload.detail;
+          } catch {
+            /* 入力を保持して再試行できる。 */
+          }
+          throw new Error(
+            '動画編集の設定を保存できませんでした。ほかの設定はまだ保存していません。' + detail
+          );
+        }
+        compositionInitial = compositionSnapshot;
+        compositionSaved = true;
+      }
+      phase = 'general';
       const payload = {
         sections: collectSettingsUpdateSections(sections),
       };
@@ -591,13 +711,21 @@
         }
         throw new Error(detail);
       }
+      if (typeof manualEditingField?.value === 'boolean') {
+        onManualEditingSaved?.(manualEditingField.value);
+      }
       const nextRenderMode = resolveRenderModeFromSections(sections);
       if (nextRenderMode !== null) {
         setRenderMode(nextRenderMode);
       }
       open = false;
     } catch (error: unknown) {
-      errorMessage = error instanceof Error ? error.message : '設定の保存に失敗しました。';
+      const detail = error instanceof Error ? error.message : '設定の保存に失敗しました。';
+      errorMessage =
+        phase === 'general' && compositionSaved
+          ? '動画編集の設定は保存済みです。ほかの設定の保存を確認できませんでした。もう一度保存してください。 ' +
+            detail
+          : detail;
     } finally {
       saving = false;
     }
@@ -703,6 +831,25 @@
   {/if}
 {/snippet}
 
+{#snippet compositionEntry()}
+  {#if compositionLoading}<p class="composition-status" role="status">
+      動画編集の設定を読み込んでいます…
+    </p>
+  {:else if compositionError}<div class="composition-load-error" role="alert">
+      <p>{compositionError} ほかの入力は保持しています。</p>
+      <button class="glass-pill" type="button" onclick={loadComposition}
+        >動画編集の設定を再読み込み</button
+      >
+    </div>
+  {:else if composition}<EditCompositionPanel
+      bind:form={composition}
+      bind:assets={compositionAssets}
+      capability={compositionCapability}
+      disabled={saving}
+      bind:uploading={compositionUploading}
+    />{/if}
+{/snippet}
+
 {#snippet basicSettingsSection(section: SettingsUiSection)}
   <section
     class="basic-settings-section"
@@ -710,6 +857,7 @@
     data-testid={`settings-section-${section.id}`}
   >
     <h3 id={`settings-basic-section-${section.id}`}>{section.label}</h3>
+    {#if section.id === 'edit'}{@render compositionEntry()}{/if}
     <div class="basic-section-fields">
       {#each section.fields as field, fieldIndex (`${field.sourceSectionId}:${field.id}`)}
         {#if field.type === 'group' && field.children}
@@ -728,6 +876,11 @@
         {:else}
           <FieldItem
             {field}
+            disabled={field === manualEditingField
+              ? modeLocked
+              : manualEditingField?.value === true && isAutomaticBehavior(field)}
+            showBooleanOff={manualEditingField?.value === true && isAutomaticBehavior(field)}
+            booleanLabels={field === manualEditingField ? { on: '手動', off: '自動' } : undefined}
             sectionId={section.id}
             path={field.id === field.sourceSectionId ? [] : [field.sourceSectionId]}
             variant="flat"
@@ -793,9 +946,9 @@
   title="設定"
   footerVariant="simple"
   primaryButtonText={saving ? '保存中...' : '保存'}
-  secondaryButtonText="キャンセル"
-  disablePrimaryButton={saving || loading}
-  disableSecondaryButton={saving}
+  secondaryButtonText={compositionSaved ? '未保存の変更を破棄して閉じる' : 'キャンセル'}
+  disablePrimaryButton={saving || loading || compositionBlocked || compositionUploading}
+  disableSecondaryButton={saving || compositionUploading}
   onPrimaryClick={handlePrimaryClick}
   onSecondaryClick={handleSecondaryClick}
   maxWidth="60rem"
@@ -820,6 +973,7 @@
     <p class="status error">{errorMessage}</p>
   {:else}
     <div
+      inert={saving}
       class="dialog-content"
       class:basic-layout={displayMode === 'basic'}
       data-testid="settings-dialog-content"
@@ -903,6 +1057,7 @@
               onscroll={handleFieldsScroll}
               data-testid="settings-fields-scroll"
             >
+              {#if activeSection.id === 'edit'}{@render compositionEntry()}{/if}
               {#each visibleActiveFields as field, fieldIndex (`${field.sourceSectionId}:${field.id}`)}
                 {#if field.type === 'thumbnail_design'}
                   <div class="thumbnail-design-entry">
@@ -917,6 +1072,14 @@
                 {:else}
                   <FieldItem
                     {field}
+                    disabled={field === manualEditingField
+                      ? modeLocked
+                      : manualEditingField?.value === true && isAutomaticBehavior(field)}
+                    showBooleanOff={manualEditingField?.value === true &&
+                      isAutomaticBehavior(field)}
+                    booleanLabels={field === manualEditingField
+                      ? { on: '手動', off: '自動' }
+                      : undefined}
                     sectionId={activeSection.id}
                     path={field.id === field.sourceSectionId ? [] : [field.sourceSectionId]}
                     updateField={handleFieldValueChange}
@@ -940,6 +1103,9 @@
   {/if}
 
   {#snippet footerStatus()}
+    {#if compositionError}<p class="status error">
+        動画編集の設定を読み込めていません。編集タブから再読み込みしてください。
+      </p>{/if}
     {#if errorMessage && sections.length}
       <p class="status error">{errorMessage}</p>
     {:else if successMessage}
@@ -962,6 +1128,21 @@
 {/if}
 
 <style>
+  .composition-status,
+  .composition-load-error {
+    font-size: 12px;
+    line-height: 1.7;
+    margin-bottom: 24px;
+  }
+  .composition-load-error {
+    color: var(--theme-status-danger);
+  }
+  .composition-load-error button {
+    font-size: 11px;
+  }
+  .composition-load-error p {
+    margin: 0 0 12px;
+  }
   .thumbnail-design-button {
     padding: 0.55rem 0.75rem;
     border: 1px solid rgba(var(--theme-rgb-accent), 0.45);
